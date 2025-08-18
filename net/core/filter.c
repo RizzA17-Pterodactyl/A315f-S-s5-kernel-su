@@ -3829,9 +3829,15 @@ static u32 bpf_convert_ctx_access(enum bpf_access_type type,
 			*insn++ = BPF_LDX_MEM(BPF_H, si->dst_reg, si->src_reg,
 
 
-					      bpf_target_off(stru
+					      bpf_target_off(struct sk_buff,
 
 
+							     queue_mapping,
+
+
+							     2, target_size));
+
+}
 
 		break;
 

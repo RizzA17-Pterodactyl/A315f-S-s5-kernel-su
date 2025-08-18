@@ -4487,4 +4487,8 @@ do {								\
 #define PTYPE_HASH_SIZE	(16)
 #define PTYPE_HASH_MASK	(PTYPE_HASH_SIZE - 1)
 
+#ifndef NO_QUEUE_MAPPING
+#define NO_QUEUE_MAPPING 0xFFFF
+#endif
+
 #endif	/* _LINUX_NETDEVICE_H */
