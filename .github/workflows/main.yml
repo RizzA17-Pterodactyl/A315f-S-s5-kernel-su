@@ -30,11 +30,11 @@ jobs:
           cp -r ~/susfs4ksu/kernel_patches/include/linux/* include/linux/
           patch -p1 --fuzz=3 < ~/susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch || true
 
-          # Suntikkan header & variabel IDA SuSFS tepat di bawah #include "internal.h"
-          sed -i '/#include "internal.h"/a #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n#include <linux/susfs_def.h>\nstatic DEFINE_IDA(susfs_mnt_id_ida);\nstatic DEFINE_IDA(susfs_mnt_group_ida);\nstatic int susfs_mnt_id_start = DEFAULT_SUS_MNT_ID;\nstatic int susfs_mnt_group_start = DEFAULT_SUS_MNT_GROUP_ID;\n#endif' fs/namespace.c
+          # 1. Suntikkan header, variabel IDA, dan flag CL_COPY_MNT_NS yang terlewat di fs/namespace.c
+          sed -i '/#include "internal.h"/a #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n#include <linux/susfs_def.h>\n#ifndef CL_COPY_MNT_NS\n#define CL_COPY_MNT_NS BIT(25)\n#endif\n#ifndef CL_ZYGOTE_COPY_MNT_NS\n#define CL_ZYGOTE_COPY_MNT_NS BIT(26)\n#endif\nstatic DEFINE_IDA(susfs_mnt_id_ida);\nstatic DEFINE_IDA(susfs_mnt_group_ida);\nstatic int susfs_mnt_id_start = DEFAULT_SUS_MNT_ID;\nstatic int susfs_mnt_group_start = DEFAULT_SUS_MNT_GROUP_ID;\n#endif' fs/namespace.c
 
-          # Sesuaikan akses pointer mnt pada fs/namespace.c untuk struktur Samsung
-          sed -i 's/mnt->mnt\.susfs_mnt_id_backup/mnt->mnt->susfs_mnt_id_backup/g' fs/namespace.c
+          # 2. Ubah semua akses pointer struct vfsmount * pada fs/namespace.c (mnt->mnt. dan q->mnt.)
+          sed -i 's/->mnt\.susfs_mnt_id_backup/->mnt->susfs_mnt_id_backup/g' fs/namespace.c
 
           ln -sf "$(realpath --relative-to="drivers" "KernelSU/kernel")" "drivers/kernelsu"
           grep -q "kernelsu" drivers/Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> drivers/Makefile
