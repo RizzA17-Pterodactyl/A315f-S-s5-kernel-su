@@ -1,0 +1,56 @@
+name: Build A315F KernelSU-Next
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential cpio curl flex git libelf-dev libncurses5-dev libssl-dev python2 python3 unzip wget zip
+
+      - name: Setup Toolchain GCC 4.9
+        run: |
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git ~/gcc49
+
+      - name: Integrate KernelSU-Next
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
+
+      - name: Configure & Build Kernel
+        run: |
+          export ARCH=arm64
+          export ANDROID_MAJOR_VERSION=r
+          export CROSS_COMPILE=$HOME/gcc49/bin/aarch64-linux-android-
+          export CC=$(pwd)/toolchain/clang/host/linux-x86/clang-r383902/bin/clang
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+
+          make O=out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y a31_defconfig
+          ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_HAVE_KPROBES -e CONFIG_KPROBE_EVENTS
+          make O=out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y olddefconfig
+
+          make -j$(nproc) O=out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+
+      - name: Package AnyKernel3
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          cp out/arch/arm64/boot/Image AnyKernel3/
+          sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
+          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=/dev/block/by-name/boot;|g' AnyKernel3/anykernel.sh
+          sed -i 's/is_slot_device=0;/is_slot_device=auto;/g' AnyKernel3/anykernel.sh
+          cd AnyKernel3
+          zip -r9 ../A315F-KSUN-Kernel.zip * -x .git README.md *placeholder
+
+      - name: Upload Flashable Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: A315F-KSUN-Kernel
+          path: A315F-KSUN-Kernel.zip
