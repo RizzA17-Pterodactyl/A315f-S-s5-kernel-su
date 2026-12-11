@@ -15,7 +15,7 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential cpio curl flex git libelf-dev libncurses5-dev libssl-dev python2 python3 unzip wget zip
+          sudo apt-get install -y bc bison build-essential cpio curl flex git libelf-dev libncurses5-dev libssl-dev python2 python3 unzip wget zip gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
       - name: Setup Toolchain GCC 4.9
         run: |
@@ -29,15 +29,15 @@ jobs:
         run: |
           export ARCH=arm64
           export ANDROID_MAJOR_VERSION=r
-          export CROSS_COMPILE=$HOME/gcc49/bin/aarch64-linux-android-
-          export CC=$(pwd)/toolchain/clang/host/linux-x86/clang-r383902/bin/clang
-          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export PATH="$HOME/gcc49/bin:$(pwd)/toolchain/clang/host/linux-x86/clang-r383902/bin:$PATH"
 
-          make O=out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y a31_defconfig
+          ARGS="ARCH=arm64 ANDROID_MAJOR_VERSION=r CC=$(pwd)/toolchain/clang/host/linux-x86/clang-r383902/bin/clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=$HOME/gcc49/bin/aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-gnueabi- KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y"
+
+          make O=out $ARGS a31_defconfig
           ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_HAVE_KPROBES -e CONFIG_KPROBE_EVENTS
-          make O=out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y olddefconfig
+          make O=out $ARGS olddefconfig
 
-          make -j$(nproc) O=out KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+          make -j$(nproc) O=out $ARGS
 
       - name: Package AnyKernel3
         run: |
