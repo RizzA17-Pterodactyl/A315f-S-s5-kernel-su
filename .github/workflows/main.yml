@@ -21,9 +21,12 @@ jobs:
         run: |
           git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git ~/gcc49
 
-      - name: Integrate KernelSU-Next
+      - name: Integrate KernelSU-Next & Patch 4.14 Compatibility
         run: |
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
+          if [ -f KernelSU-Next/kernel/hook/syscall_hook.h ]; then
+            sed -i '1i #include <linux/ptrace.h>\ntypedef long (*syscall_fn_t)(const struct pt_regs *);' KernelSU-Next/kernel/hook/syscall_hook.h
+          fi
 
       - name: Configure & Build Kernel
         run: |
