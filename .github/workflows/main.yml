@@ -1,4 +1,4 @@
-name: Build A315F KernelSU-Next
+name: Sukisu-Nova-SUSFS
 
 on:
   workflow_dispatch:
@@ -21,12 +21,13 @@ jobs:
         run: |
           git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git ~/gcc49
 
-      - name: Integrate KernelSU-Next & Patch 4.14 Compatibility
+      - name: Integrate SukiSU-Nova & SuSFS (4.14)
         run: |
-          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -
-          if [ -f KernelSU-Next/kernel/hook/syscall_hook.h ]; then
-            sed -i '1i #include <linux/ptrace.h>\ntypedef long (*syscall_fn_t)(const struct pt_regs *);' KernelSU-Next/kernel/hook/syscall_hook.h
-          fi
+          curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s nongki
+          git clone --depth=1 -b kernel-4.14 https://gitlab.com/simonpunk/susfs4ksu.git ~/susfs4ksu
+          cp ~/susfs4ksu/kernel_patches/fs/* fs/
+          cp ~/susfs4ksu/kernel_patches/include/linux/* include/linux/
+          patch -p1 --fuzz=3 < ~/susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch || true
 
       - name: Configure & Build Kernel
         run: |
@@ -37,7 +38,20 @@ jobs:
           ARGS="ARCH=arm64 ANDROID_MAJOR_VERSION=r CC=$(pwd)/toolchain/clang/host/linux-x86/clang-r383902/bin/clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=$HOME/gcc49/bin/aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-gnueabi- KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y"
 
           make O=out $ARGS a31_defconfig
-          ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPROBES -e CONFIG_HAVE_KPROBES -e CONFIG_KPROBE_EVENTS
+          ./scripts/config --file out/.config \
+            --set-str CONFIG_LOCALVERSION "-Sukisu-Nova-SUSFS" \
+            -e CONFIG_KSU \
+            -e CONFIG_KSU_SUSFS \
+            -e CONFIG_KSU_SUSFS_SUS_PATH \
+            -e CONFIG_KSU_SUSFS_SUS_MOUNT \
+            -e CONFIG_KSU_SUSFS_SUS_KSTAT \
+            -e CONFIG_KSU_SUSFS_TRY_UMOUNT \
+            -e CONFIG_KSU_SUSFS_SPOOF_UNAME \
+            -e CONFIG_KSU_SUSFS_ENABLE_LOG \
+            -e CONFIG_KPROBES \
+            -e CONFIG_HAVE_KPROBES \
+            -e CONFIG_KPROBE_EVENTS \
+            -d CONFIG_KSU_KPM
           make O=out $ARGS olddefconfig
 
           make -j$(nproc) O=out $ARGS || make -j1 O=out $ARGS
@@ -50,10 +64,10 @@ jobs:
           sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=/dev/block/by-name/boot;|g' AnyKernel3/anykernel.sh
           sed -i 's/is_slot_device=0;/is_slot_device=auto;/g' AnyKernel3/anykernel.sh
           cd AnyKernel3
-          zip -r9 ../A315F-KSUN-Kernel.zip * -x .git README.md *placeholder
+          zip -r9 ../Sukisu-Nova-SUSFS.zip * -x .git README.md *placeholder
 
       - name: Upload Flashable Zip
         uses: actions/upload-artifact@v4
         with:
-          name: A315F-KSUN-Kernel
-          path: A315F-KSUN-Kernel.zip
+          name: Sukisu-Nova-SUSFS
+          path: Sukisu-Nova-SUSFS.zip
