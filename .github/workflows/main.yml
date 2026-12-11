@@ -21,15 +21,22 @@ jobs:
         run: |
           git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git ~/gcc49
 
-      - name: Integrate SukiSU-Nova (builtin-new)
+      - name: Integrate SukiSU-Nova & SuSFS (4.14)
         run: |
-          if git clone --depth=1 https://git.zako.shirkneko.top:20004/shirkneko/SukiSU KernelSU; then
+          rm -rf KernelSU
+          if timeout 20s git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 clone --depth=1 https://git.zako.shirkneko.top:20004/shirkneko/SukiSU KernelSU; then
             cd KernelSU
-            git fetch --depth=1 origin tag builtin-new || true
-            git checkout builtin-new || echo "[!] Tag builtin-new not found, using default branch"
+            timeout 15s git fetch --depth=1 origin tag builtin-new || true
+            git checkout builtin-new || true
             cd ..
           else
+            echo "[!] Server git.zako timeout, beralih ke mirror GitHub SukiSU + SuSFS..."
+            rm -rf KernelSU
             git clone --depth=1 -b nongki https://github.com/SukiSU-Ultra/SukiSU-Ultra.git KernelSU
+            git clone --depth=1 -b kernel-4.14 https://gitlab.com/simonpunk/susfs4ksu.git ~/susfs4ksu
+            cp -r ~/susfs4ksu/kernel_patches/fs/* fs/
+            cp -r ~/susfs4ksu/kernel_patches/include/linux/* include/linux/
+            patch -p1 --fuzz=3 < ~/susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch || true
           fi
 
           ln -sf "$(realpath --relative-to="drivers" "KernelSU/kernel")" "drivers/kernelsu"
