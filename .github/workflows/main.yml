@@ -21,13 +21,9 @@ jobs:
         run: |
           git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git ~/gcc49
 
-      - name: Integrate SukiSU-Nova & SuSFS (4.14)
+      - name: Integrate SukiSU-Nova (builtin-new)
         run: |
-          curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash -s nongki
-          git clone --depth=1 -b kernel-4.14 https://gitlab.com/simonpunk/susfs4ksu.git ~/susfs4ksu
-          cp ~/susfs4ksu/kernel_patches/fs/* fs/
-          cp ~/susfs4ksu/kernel_patches/include/linux/* include/linux/
-          patch -p1 --fuzz=3 < ~/susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch || true
+          curl -LSs "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" | bash -s builtin-new
 
       - name: Configure & Build Kernel
         run: |
@@ -54,7 +50,7 @@ jobs:
             -d CONFIG_KSU_KPM
           make O=out $ARGS olddefconfig
 
-          make -j$(nproc) O=out $ARGS || make -j1 O=out $ARGS
+          make -j$(nproc) O=out $ARGS \vert{}\vert{} make -j1 O=out$ARGS
 
       - name: Package AnyKernel3
         run: |
@@ -69,5 +65,4 @@ jobs:
       - name: Upload Flashable Zip
         uses: actions/upload-artifact@v4
         with:
-          name: Sukisu-Nova-SUSFS
-          path: Sukisu-Nova-SUSFS.zip
+          name:
