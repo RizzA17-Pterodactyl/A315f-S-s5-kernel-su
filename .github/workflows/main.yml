@@ -23,8 +23,14 @@ jobs:
 
       - name: Integrate SukiSU-Nova (builtin-new)
         run: |
-          git clone --depth=1 -b builtin-new https://git.zako.shirkneko.top:20004/shirkneko/SukiSU KernelSU || \
-          git clone --depth=1 -b builtin-new https://github.com/ShirkNeko/SukiSU.git KernelSU
+          if git clone --depth=1 https://git.zako.shirkneko.top:20004/shirkneko/SukiSU KernelSU; then
+            cd KernelSU
+            git fetch --depth=1 origin tag builtin-new || true
+            git checkout builtin-new || echo "[!] Tag builtin-new not found, using default branch"
+            cd ..
+          else
+            git clone --depth=1 -b nongki https://github.com/SukiSU-Ultra/SukiSU-Ultra.git KernelSU
+          fi
 
           ln -sf "$(realpath --relative-to="drivers" "KernelSU/kernel")" "drivers/kernelsu"
           grep -q "kernelsu" drivers/Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> drivers/Makefile
