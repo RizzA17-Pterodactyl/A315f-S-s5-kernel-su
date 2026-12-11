@@ -23,7 +23,12 @@ jobs:
 
       - name: Integrate SukiSU-Nova (builtin-new)
         run: |
-          curl -LSs "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" | bash -s builtin-new
+          git clone --depth=1 -b builtin-new https://git.zako.shirkneko.top:20004/shirkneko/SukiSU KernelSU || \
+          git clone --depth=1 -b builtin-new https://github.com/ShirkNeko/SukiSU.git KernelSU
+
+          ln -sf "$(realpath --relative-to="drivers" "KernelSU/kernel")" "drivers/kernelsu"
+          grep -q "kernelsu" drivers/Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> drivers/Makefile
+          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
       - name: Configure & Build Kernel
         run: |
@@ -50,7 +55,7 @@ jobs:
             -d CONFIG_KSU_KPM
           make O=out $ARGS olddefconfig
 
-          make -j$(nproc) O=out $ARGS \vert{}\vert{} make -j1 O=out$ARGS
+          make -j$(nproc) O=out $ARGS || make -j1 O=out $ARGS
 
       - name: Package AnyKernel3
         run: |
@@ -65,4 +70,5 @@ jobs:
       - name: Upload Flashable Zip
         uses: actions/upload-artifact@v4
         with:
-          name:
+          name: Sukisu-Nova-SUSFS
+          path: Sukisu-Nova-SUSFS.zip
