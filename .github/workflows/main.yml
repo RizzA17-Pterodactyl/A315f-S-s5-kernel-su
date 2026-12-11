@@ -30,13 +30,20 @@ jobs:
           cp -r ~/susfs4ksu/kernel_patches/include/linux/* include/linux/
           patch -p1 --fuzz=3 < ~/susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch || true
 
-          # 1. Suntikkan header, variabel IDA, dan flag CL_COPY_MNT_NS di fs/namespace.c
+          # 1. Lewati include linux/static_call.h pada kernel di bawah 5.10
+          sed -i 's|#include <linux/static_call.h>|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#include <linux/static_call.h>\n#endif|g' KernelSU/kernel/kernel_includes.h
+
+          # 2. Suntikkan header, variabel IDA, dan flag CL_COPY_MNT_NS di fs/namespace.c
           sed -i '/#include "internal.h"/a #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n#include <linux/susfs_def.h>\n#ifndef CL_COPY_MNT_NS\n#define CL_COPY_MNT_NS BIT(25)\n#endif\n#ifndef CL_ZYGOTE_COPY_MNT_NS\n#define CL_ZYGOTE_COPY_MNT_NS BIT(26)\n#endif\nstatic DEFINE_IDA(susfs_mnt_id_ida);\nstatic DEFINE_IDA(susfs_mnt_group_ida);\nstatic int susfs_mnt_id_start = DEFAULT_SUS_MNT_ID;\nstatic int susfs_mnt_group_start = DEFAULT_SUS_MNT_GROUP_ID;\n#endif' fs/namespace.c
 
-          # 2. Ubah semua akses pointer struct vfsmount * (->mnt. -> ->mnt->) di seluruh file SuSFS
+          # 3. Ubah semua akses pointer struct vfsmount * (->mnt. -> ->mnt->) di file SuSFS
           for f in fs/namespace.c fs/statfs.c fs/susfs.c fs/sus_su.c fs/proc_namespace.c fs/stat.c fs/namei.c fs/dcache.c fs/readdir.c fs/proc/fd.c fs/proc/task_mmu.c fs/notify/fdinfo.c fs/overlayfs/*.c fs/overlayfs/*.h; do
             [ -f "$f" ] && sed -i 's/->mnt\./->mnt->/g' "$f"
           done
+
+          # 4. Perbaiki urutan deklarasi variabel C89 (u32 mask) di fs/notify/fdinfo.c
+          sed -i 's/if (inode) {/if (inode) {\n\t\tu32 mask;/g' fs/notify/fdinfo.c
+          sed -i 's/u32 mask = mark->mask & IN_ALL_EVENTS;/mask = mark->mask \& IN_ALL_EVENTS;/g' fs/notify/fdinfo.c
 
           ln -sf "$(realpath --relative-to="drivers" "KernelSU/kernel")" "drivers/kernelsu"
           grep -q "kernelsu" drivers/Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> drivers/Makefile
