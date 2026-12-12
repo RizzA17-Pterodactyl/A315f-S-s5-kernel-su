@@ -43,7 +43,18 @@ jobs:
         run: |
           DEF="arch/arm64/configs/${{ inputs.defconfig }}"
           test -f "$DEF" || { echo "Defconfig $DEF tidak ditemukan"; ls arch/arm64/configs | head -50; exit 1; }
+          sed -i -E '/^CONFIG_(UH|RKP|KDP)(_[A-Z0-9_]*)?=/d' "$DEF"
+          sed -i -E '/^CONFIG_LOCALVERSION=/d; /^CONFIG_LOCALVERSION_AUTO=/d; /^# CONFIG_LOCALVERSION_AUTO is not set/d' "$DEF"
           cat >> "$DEF" <<'EOF'
+
+          # Samsung protection off
+          # CONFIG_UH is not set
+          # CONFIG_KDP is not set
+          # CONFIG_RKP is not set
+
+          # Nama kernel
+          CONFIG_LOCALVERSION="-Baka-Su"
+          # CONFIG_LOCALVERSION_AUTO is not set
 
           # BakaSU
           CONFIG_KSU=y
@@ -174,7 +185,6 @@ jobs:
               raise SystemExit("ERROR: SYSCALL reboot tidak ditemukan")
           PY
           echo "===== Hasil hook ====="
-          git diff --stat -- fs/stat.c fs/exec.c fs/open.c kernel/reboot.c kernel/sys.c || true
           grep -n "ksu_handle_" fs/stat.c fs/exec.c fs/open.c kernel/reboot.c kernel/sys.c || true
 
       - name: Pasang SUSFS
@@ -206,7 +216,7 @@ jobs:
           make -j$(nproc) $FLAGS ${{ inputs.defconfig }}
           if ! make -j$(nproc) $FLAGS 2>&1 | tee build.log; then
             echo "=============== ERROR SEBENARNYA ==============="
-            grep -nE "error:|undefined reference|No such file|\*\*\*" build.log | grep -v "deprecated" | head -40
+            grep -nE "error:|undefined reference|No such file|\*\*\*" build.log | grep -v "deprecated" | grep -v "aprotoc\|olog\|perflog" | head -40
             exit 1
           fi
 
