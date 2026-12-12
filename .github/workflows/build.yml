@@ -1,0 +1,111 @@
+name: Build A315F BakaSU
+
+on:
+  workflow_dispatch:
+    inputs:
+      defconfig:
+        description: "Nama defconfig di arch/arm64/configs (contoh: xxx_defconfig)"
+        required: true
+        type: string
+      enable_susfs:
+        description: "Aktifkan SUSFS (butuh branch SUSFS yang cocok)"
+        required: true
+        type: boolean
+        default: false
+      susfs_branch:
+        description: "Branch repo susfs4ksu (cek https://gitlab.com/simonpunk/susfs4ksu)"
+        required: false
+        type: string
+        default: "kernel-4.14"
+
+env:
+  ARCH: arm64
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Pasang dependensi
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev make \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi device-tree-compiler \
+            python3 cpio zip curl git patch
+
+      # 1) Pasang BakaSU ke source tree (dijalankan saat build, tidak perlu commit)
+      - name: Setup BakaSU
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash
+
+      # 2) Config
+      - name: Tambah config BakaSU
+        run: |
+          DEF="arch/arm64/configs/${{ inputs.defconfig }}"
+          test -f "$DEF" || { echo "Defconfig $DEF tidak ditemukan"; ls arch/arm64/configs | head -50; exit 1; }
+          cat >> "$DEF" <<'EOF'
+
+          # BakaSU
+          CONFIG_KSU=y
+          CONFIG_KSU_MANUAL_HOOK=y
+          CONFIG_KSU_MANUAL_HOOK_AUTO_INPUT_HOOK=y
+          CONFIG_KSU_MANUAL_HOOK_AUTO_SETUID_HOOK=y
+          CONFIG_KSU_MANUAL_HOOK_AUTO_INITRC_HOOK=y
+          CONFIG_KALLSYMS_ALL=y
+          EOF
+
+      # 3) Manual hooks: kalau kamu menaruh file .patch di patches/hooks/, diterapkan di sini.
+      #    Kalau hook sudah kamu edit langsung di source dan di-commit, langkah ini otomatis dilewati.
+      - name: Terapkan patch hook (jika ada)
+        run: |
+          if ls patches/hooks/*.patch >/dev/null 2>&1; then
+            for p in patches/hooks/*.patch; do
+              echo ">> $p"
+              patch -p1 --forward --no-backup-if-mismatch < "$p"
+            done
+          else
+            echo "Tidak ada patches/hooks, diasumsikan hook sudah ada di source."
+          fi
+
+      # 4) SUSFS (opsional)
+      - name: Pasang SUSFS
+        if: ${{ inputs.enable_susfs }}
+        run: |
+          git clone --depth=1 -b "${{ inputs.susfs_branch }}" https://gitlab.com/simonpunk/susfs4ksu.git /tmp/susfs
+          echo "CONFIG_KSU_SUSFS=y" >> "arch/arm64/configs/${{ inputs.defconfig }}"
+          cp -rv /tmp/susfs/kernel_patches/fs/* fs/ || true
+          cp -rv /tmp/susfs/kernel_patches/include/linux/* include/linux/ || true
+          P=$(ls /tmp/susfs/kernel_patches/50_add_susfs_in_*.patch | head -1)
+          echo ">> menerapkan $P"
+          patch -p1 --forward --no-backup-if-mismatch < "$P" || true
+          if find . -name '*.rej' | grep -q .; then
+            echo "::error::Ada hunk SUSFS yang gagal, perbaiki manual:"
+            find . -name '*.rej'
+            exit 1
+          fi
+
+      # 5) Build
+      - name: Build kernel
+        run: |
+          CLANG_DIR="$PWD/toolchain/clang/host/linux-x86/clang-r383902"
+          chmod -R +x "$CLANG_DIR/bin" || true
+          export PATH="$CLANG_DIR/bin:$PATH"
+          FLAGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          make -j$(nproc) $FLAGS ${{ inputs.defconfig }}
+          make -j$(nproc) $FLAGS 2>&1 | tee build.log
+
+      - name: Upload hasil
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a315f-bakasu
+          path: |
+            out/arch/arm64/boot/Image*
+            build.log
