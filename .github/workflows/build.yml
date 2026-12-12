@@ -229,11 +229,50 @@ jobs:
             exit 1
           fi
 
+      - name: Buat zip AnyKernel3
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 ak3
+          rm -rf ak3/.git ak3/.github ak3/README.md ak3/LICENSE ak3/modules ak3/patch ak3/ramdisk
+          cat > ak3/anykernel.sh <<'EOF'
+          ### AnyKernel3 - Baka-Su A315F
+          properties() { '
+          kernel.string=Baka-Su kernel for Galaxy A31 (A315F)
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=a31
+          device.name2=a31xx
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          dump_boot;
+          write_boot;
+          EOF
+          echo "Isi folder boot hasil build:"
+          ls -la out/arch/arm64/boot/ | head -20
+          if [ -f out/arch/arm64/boot/Image.gz-dtb ]; then
+            cp out/arch/arm64/boot/Image.gz-dtb ak3/
+          else
+            cp out/arch/arm64/boot/Image ak3/
+          fi
+          cd ak3 && zip -r9 ../Baka-Su-A315F.zip . -x '.git*'
+
       - name: Upload hasil
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: a315f-bakasu
           path: |
-            out/arch/arm64/boot/Image*
+            Baka-Su-A315F.zip
             build.log
