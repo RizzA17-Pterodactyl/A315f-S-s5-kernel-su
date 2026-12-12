@@ -4,16 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       defconfig:
-        description: "Nama defconfig di arch/arm64/configs (contoh: xxx_defconfig)"
+        description: "Nama defconfig di arch/arm64/configs (contoh: a31_defconfig)"
         required: true
         type: string
+        default: "a31_defconfig"
       enable_susfs:
         description: "Aktifkan SUSFS (butuh branch SUSFS yang cocok)"
         required: true
         type: boolean
         default: false
       susfs_branch:
-        description: "Branch repo susfs4ksu (cek https://gitlab.com/simonpunk/susfs4ksu)"
+        description: "Branch repo susfs4ksu (contoh: kernel-4.14)"
         required: false
         type: string
         default: "kernel-4.14"
@@ -37,12 +38,10 @@ jobs:
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi device-tree-compiler \
             python3 cpio zip curl git patch
 
-      # 1) Pasang BakaSU ke source tree (dijalankan saat build, tidak perlu commit)
       - name: Setup BakaSU
         run: |
           curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash
 
-      # 2) Config
       - name: Tambah config BakaSU
         run: |
           DEF="arch/arm64/configs/${{ inputs.defconfig }}"
@@ -58,8 +57,6 @@ jobs:
           CONFIG_KALLSYMS_ALL=y
           EOF
 
-      # 3) Manual hooks: kalau kamu menaruh file .patch di patches/hooks/, diterapkan di sini.
-      #    Kalau hook sudah kamu edit langsung di source dan di-commit, langkah ini otomatis dilewati.
       - name: Terapkan patch hook (jika ada)
         run: |
           if ls patches/hooks/*.patch >/dev/null 2>&1; then
@@ -71,7 +68,6 @@ jobs:
             echo "Tidak ada patches/hooks, diasumsikan hook sudah ada di source."
           fi
 
-      # 4) SUSFS (opsional)
       - name: Pasang SUSFS
         if: ${{ inputs.enable_susfs }}
         run: |
@@ -88,7 +84,6 @@ jobs:
             exit 1
           fi
 
-      # 5) Build
       - name: Build kernel
         run: |
           CLANG_DIR="$PWD/toolchain/clang/host/linux-x86/clang-r383902"
@@ -98,8 +93,15 @@ jobs:
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          set -o pipefail
           make -j$(nproc) $FLAGS ${{ inputs.defconfig }}
-          make -j$(nproc) $FLAGS 2>&1 | tee build.log
+          if ! make -j$(nproc) $FLAGS 2>&1 | tee build.log; then
+            echo "=============== ERROR SEBENARNYA ==============="
+            grep -nE "error:|Error [0-9]|undefined reference|No such file|\*\*\*" build.log | grep -v "deprecated" | head -40
+            echo "=============== ULANG 1 THREAD ================="
+            make -j1 $FLAGS 2>&1 | grep -vE "deprecated|note:|^\s+[0-9]+ \||\^~" | tail -60
+            exit 1
+          fi
 
       - name: Upload hasil
         if: always()
