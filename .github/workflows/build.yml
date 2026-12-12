@@ -187,6 +187,15 @@ jobs:
           echo "===== Hasil hook ====="
           grep -n "ksu_handle_" fs/stat.c fs/exec.c fs/open.c kernel/reboot.c kernel/sys.c || true
 
+      - name: Matikan Werror (clang terlalu ketat untuk driver MTK)
+        run: |
+          # hapus -Werror polos (bukan -Werror=xxx) dari Makefile driver MediaTek dan sekitarnya
+          grep -rlE -- '-Werror([[:space:]]|$)' drivers/misc/mediatek drivers/input drivers/media drivers/gpu drivers/power drivers/thermal drivers/usb drivers/char drivers/devfreq drivers/clk drivers/spi drivers/i2c drivers/base drivers/video drivers/mmc drivers/scsi drivers/net drivers/pinctrl drivers/staging sound techpack 2>/dev/null \
+            | grep -E '(Makefile|Kbuild|\.mk)$' \
+            | xargs -r sed -i -E 's/-Werror([[:space:]]|$)/ \1/g' || true
+          echo "Sisa -Werror polos:"
+          grep -rnE -- '-Werror([[:space:]]|$)' --include=Makefile --include=Kbuild --include='*.mk' drivers sound 2>/dev/null | head -10 || true
+
       - name: Pasang SUSFS
         if: ${{ inputs.enable_susfs }}
         run: |
@@ -212,9 +221,10 @@ jobs:
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          KC="-Wno-error -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable"
           set -o pipefail
-          make -j$(nproc) $FLAGS ${{ inputs.defconfig }}
-          if ! make -j$(nproc) $FLAGS 2>&1 | tee build.log; then
+          make -j$(nproc) $FLAGS KCFLAGS="$KC" ${{ inputs.defconfig }}
+          if ! make -j$(nproc) $FLAGS KCFLAGS="$KC" 2>&1 | tee build.log; then
             echo "=============== ERROR SEBENARNYA ==============="
             grep -nE "error:|undefined reference|No such file|\*\*\*" build.log | grep -v "deprecated" | grep -v "aprotoc\|olog\|perflog" | head -40
             exit 1
