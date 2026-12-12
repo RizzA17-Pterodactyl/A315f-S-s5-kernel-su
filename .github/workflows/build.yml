@@ -4,23 +4,20 @@ on:
   workflow_dispatch:
     inputs:
       defconfig:
-        description: "Nama defconfig di arch/arm64/configs (contoh: a31_defconfig)"
+        description: "Nama defconfig (contoh: a31_defconfig)"
         required: true
         type: string
         default: "a31_defconfig"
       enable_susfs:
-        description: "Aktifkan SUSFS (butuh branch SUSFS yang cocok)"
+        description: "Aktifkan SUSFS"
         required: true
         type: boolean
         default: false
       susfs_branch:
-        description: "Branch repo susfs4ksu (contoh: kernel-4.14)"
+        description: "Branch susfs4ksu (contoh: kernel-4.14)"
         required: false
         type: string
         default: "kernel-4.14"
-
-env:
-  ARCH: arm64
 
 jobs:
   build:
@@ -57,16 +54,128 @@ jobs:
           CONFIG_KALLSYMS_ALL=y
           EOF
 
-      - name: Terapkan patch hook (jika ada)
+      - name: Pasang hook BakaSU otomatis
         run: |
-          if ls patches/hooks/*.patch >/dev/null 2>&1; then
-            for p in patches/hooks/*.patch; do
-              echo ">> $p"
-              patch -p1 --forward --no-backup-if-mismatch < "$p"
-            done
-          else
-            echo "Tidak ada patches/hooks, diasumsikan hook sudah ada di source."
-          fi
+          python3 - <<'PY'
+          import re
+
+          def rd(p):
+              return open(p, encoding="utf-8", errors="surrogateescape").read()
+
+          def wr(p, t):
+              open(p, "w", encoding="utf-8", errors="surrogateescape").write(t)
+
+          def add_decl(t, block):
+              lines = t.split("\n")
+              depth = 0
+              pos = None
+              for i, l in enumerate(lines):
+                  if re.match(r"#\s*(ifdef|ifndef|if)\b", l):
+                      depth += 1
+                  elif re.match(r"#\s*endif\b", l):
+                      depth -= 1
+                  elif depth == 0 and l.startswith("#include"):
+                      pos = i
+              if pos is None:
+                  raise SystemExit("ERROR: #include tidak ditemukan")
+              lines.insert(pos + 1, block)
+              return "\n".join(lines)
+
+          def ins(t, fpat, apat, block, name, after=False, optional=False):
+              f = re.search(fpat, t, re.M)
+              if not f:
+                  if optional:
+                      print("LEWATI (tidak ada):", name)
+                      return t
+                  raise SystemExit("ERROR: fungsi tidak ditemukan: " + name)
+              a = re.search(apat, t[f.start():], re.M)
+              if not a:
+                  raise SystemExit("ERROR: titik sisip tidak ditemukan di: " + name)
+              pos = f.start() + (a.end() if after else a.start())
+              print("OK:", name)
+              return t[:pos] + block + "\n" + t[pos:]
+
+          IF = "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+          EN = "#endif"
+
+          # ---------- fs/stat.c ----------
+          p = "fs/stat.c"
+          t = rd(p)
+          if "ksu_handle_" not in t:
+              t = add_decl(t, IF
+                  + "extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n"
+                  + "extern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr);\n"
+                  + "#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)\n"
+                  + "extern void ksu_handle_fstat64_ret(unsigned long *fd, struct stat64 __user **statbuf_ptr);\n"
+                  + "#endif\n" + EN)
+              h_stat = IF + "\tksu_handle_stat(&dfd, &filename, &flag);\n" + EN
+              t = ins(t, r"^SYSCALL_DEFINE4\(newfstatat,", r"^[ \t]*error = vfs_fstatat\(", h_stat, "stat: newfstatat")
+              t = ins(t, r"^SYSCALL_DEFINE4\(fstatat64,", r"^[ \t]*error = vfs_fstatat\(", h_stat, "stat: fstatat64", optional=True)
+              t = ins(t, r"^SYSCALL_DEFINE2\(newfstat,", r"^[ \t]*return error;",
+                      IF + "\tksu_handle_newfstat_ret(&fd, &statbuf);\n" + EN, "stat: newfstat")
+              t = ins(t, r"^SYSCALL_DEFINE2\(fstat64,", r"^[ \t]*return error;",
+                      IF + "\tksu_handle_fstat64_ret(&fd, &statbuf);\n" + EN, "stat: fstat64", optional=True)
+              wr(p, t)
+          else:
+              print("fs/stat.c sudah ada hook, dilewati")
+
+          # ---------- fs/exec.c ----------
+          p = "fs/exec.c"
+          t = rd(p)
+          if "ksu_handle_" not in t:
+              t = add_decl(t, IF
+                  + "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n"
+                  + "extern int ksu_handle_post_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags, int *retval);\n"
+                  + EN)
+              t = ins(t, r"^static int do_execveat_common\(", r"^[ \t]*if \(IS_ERR\(filename\)\)",
+                      IF + "\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n" + EN, "exec: pre")
+              t = ins(t, r"^static int do_execveat_common\(", r"^out_ret:[^\n]*\n",
+                      IF + "\tksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);\n" + EN,
+                      "exec: post", after=True)
+              wr(p, t)
+          else:
+              print("fs/exec.c sudah ada hook, dilewati")
+
+          # ---------- fs/open.c ----------
+          p = "fs/open.c"
+          t = rd(p)
+          if "ksu_handle_" not in t:
+              t = add_decl(t, IF
+                  + "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n"
+                  + EN)
+              t = ins(t, r"^SYSCALL_DEFINE3\(faccessat,", r"^[ \t]*if \(mode & ~S_IRWXO\)",
+                      IF + "\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n" + EN, "open: faccessat")
+              wr(p, t)
+          else:
+              print("fs/open.c sudah ada hook, dilewati")
+
+          # ---------- kernel/reboot.c (atau kernel/sys.c) ----------
+          done = False
+          for p in ["kernel/reboot.c", "kernel/sys.c"]:
+              try:
+                  t = rd(p)
+              except FileNotFoundError:
+                  continue
+              if not re.search(r"^SYSCALL_DEFINE4\(reboot,", t, re.M):
+                  continue
+              if "ksu_handle_sys_reboot" in t:
+                  print(p, "sudah ada hook, dilewati")
+                  done = True
+                  break
+              t = add_decl(t, IF
+                  + "extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n"
+                  + EN)
+              t = ins(t, r"^SYSCALL_DEFINE4\(reboot,", r"^[ \t]*(/\* We only trust|if \(!ns_capable\()",
+                      IF + "\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n" + EN, "reboot")
+              wr(p, t)
+              done = True
+              break
+          if not done:
+              raise SystemExit("ERROR: SYSCALL reboot tidak ditemukan")
+          PY
+          echo "===== Hasil hook ====="
+          git diff --stat -- fs/stat.c fs/exec.c fs/open.c kernel/reboot.c kernel/sys.c || true
+          grep -n "ksu_handle_" fs/stat.c fs/exec.c fs/open.c kernel/reboot.c kernel/sys.c || true
 
       - name: Pasang SUSFS
         if: ${{ inputs.enable_susfs }}
@@ -79,7 +188,7 @@ jobs:
           echo ">> menerapkan $P"
           patch -p1 --forward --no-backup-if-mismatch < "$P" || true
           if find . -name '*.rej' | grep -q .; then
-            echo "::error::Ada hunk SUSFS yang gagal, perbaiki manual:"
+            echo "::error::Ada bagian SUSFS yang gagal:"
             find . -name '*.rej'
             exit 1
           fi
@@ -97,9 +206,7 @@ jobs:
           make -j$(nproc) $FLAGS ${{ inputs.defconfig }}
           if ! make -j$(nproc) $FLAGS 2>&1 | tee build.log; then
             echo "=============== ERROR SEBENARNYA ==============="
-            grep -nE "error:|Error [0-9]|undefined reference|No such file|\*\*\*" build.log | grep -v "deprecated" | head -40
-            echo "=============== ULANG 1 THREAD ================="
-            make -j1 $FLAGS 2>&1 | grep -vE "deprecated|note:|^\s+[0-9]+ \||\^~" | tail -60
+            grep -nE "error:|undefined reference|No such file|\*\*\*" build.log | grep -v "deprecated" | head -40
             exit 1
           fi
 
