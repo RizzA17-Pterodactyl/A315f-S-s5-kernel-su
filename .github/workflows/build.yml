@@ -189,7 +189,6 @@ jobs:
 
       - name: Matikan Werror (clang terlalu ketat untuk driver MTK)
         run: |
-          # hapus -Werror polos (bukan -Werror=xxx) dari Makefile driver MediaTek dan sekitarnya
           grep -rlE -- '-Werror([[:space:]]|$)' drivers/misc/mediatek drivers/input drivers/media drivers/gpu drivers/power drivers/thermal drivers/usb drivers/char drivers/devfreq drivers/clk drivers/spi drivers/i2c drivers/base drivers/video drivers/mmc drivers/scsi drivers/net drivers/pinctrl drivers/staging sound techpack 2>/dev/null \
             | grep -E '(Makefile|Kbuild|\.mk)$' \
             | xargs -r sed -i -E 's/-Werror([[:space:]]|$)/ \1/g' || true
@@ -221,7 +220,7 @@ jobs:
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
-          KC="-Wno-error -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable"
+          KC="-Wno-unknown-warning-option -Wno-error -Wno-unused-variable -Wno-unused-function"
           set -o pipefail
           make -j$(nproc) $FLAGS KCFLAGS="$KC" ${{ inputs.defconfig }}
           if ! make -j$(nproc) $FLAGS KCFLAGS="$KC" 2>&1 | tee build.log; then
