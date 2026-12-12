@@ -11,21 +11,22 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Cari file tabel OPP CPU
+      - name: Tabel frekuensi MT6768
         run: |
-          echo "===== File cpufreq ====="
-          find drivers/misc/mediatek/base/power -ipath '*cpufreq*' \( -name '*.c' -o -name '*.h' \) | head -60
-          echo "===== File yang memuat tabel OPP ====="
-          grep -rlE "opp_tbl|OPP_TBL|cpufreq_opp" drivers/misc/mediatek/base/power | head -30
+          D=drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6768
+          echo "===== opp_table.h ====="
+          grep -nE "define|CPU_LEVEL|OPP|opp_tbl|\{" $D/mtk_cpufreq_opp_table.h | head -250
 
-      - name: Isi tabel cluster L (big)
+      - name: Pemilihan segmen dan tabel
         run: |
-          for F in $(grep -rlE "2000000|2000 *," drivers/misc/mediatek/base/power --include=*.h --include=*.c | grep -i -E "6768|opp" | head -5); do
-            echo "================ $F ================"
-            grep -nE "opp_tbl|OPP_TBL|CPU_LEVEL|cluster|_L_|_LL_|_CCI_|2000|1700|OP\(" "$F" | head -120
-          done
+          D=drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6768
+          echo "===== platform.c sekitar segmen ====="
+          sed -n 580,680p $D/mtk_cpufreq_platform.c
+          echo "===== config.h ====="
+          cat $D/mtk_cpufreq_config.h | head -80
 
-      - name: Segmen chip dan batas frekuensi
+      - name: pv_table (voltage per chip)
         run: |
-          grep -rnE "segment|SEG_|cpu_dvfs_is_extbuck|get_devinfo|max_freq|MAX_FREQ" drivers/misc/mediatek/base/power/cpufreq_v1 drivers/misc/mediatek/base/power/mt6768 2>/dev/null | grep -iE "6768|segment|SEG_" | head -60
+          D=drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6768
+          head -120 $D/mtk_cpufreq_opp_pv_table.h
           echo "===== Selesai ====="
