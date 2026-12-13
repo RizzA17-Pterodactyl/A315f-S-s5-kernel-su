@@ -9,15 +9,20 @@ on:
         type: string
         default: "a31_defconfig"
       gpu_max_khz:
-        description: "GPU maksimum (kHz): 900000, 875000, 850000, 925000, 950000. Isi 0 untuk standar (823 MHz)"
+        description: "GPU maksimum (kHz): 850000 sampai 1000000 (contoh 900000, 1000000). Isi 0 untuk standar (823 MHz)"
         required: true
         type: string
         default: "900000"
       cpu_big_max_khz:
-        description: "CPU big maksimum (kHz): 2050000, 2100000, 2150000. Isi 0 untuk standar (2000 MHz)"
+        description: "CPU big maksimum (kHz): 2050000, 2100000, 2150000, 2200000. Isi 0 untuk standar (2000 MHz)"
         required: true
         type: string
         default: "2100000"
+      cpu_little_max_khz:
+        description: "CPU little maksimum (kHz): 1800000. Isi 0 untuk standar (1700 MHz)"
+        required: true
+        type: string
+        default: "1800000"
       enable_susfs:
         description: "Aktifkan SUSFS"
         required: true
@@ -226,7 +231,7 @@ jobs:
           for m in re.finditer(r"#define\s+SEG_GPU_DVFS_FREQ(\d+)\s+\((\d+)\)", h):
               freq_to_idx[int(m.group(2))] = int(m.group(1))
 
-          boleh = sorted(f for f, i in freq_to_idx.items() if 850000 <= f <= 950000)
+          boleh = sorted(f for f, i in freq_to_idx.items() if 850000 <= f <= 1000000)
           if target not in boleh:
               sys.exit("ERROR: gpu_max_khz harus salah satu dari: %s" % boleh)
 
@@ -244,26 +249,25 @@ jobs:
           echo "===== Perubahan GPU ====="
           git diff -- drivers/misc/mediatek/base/power/mt6768 | head -40 || true
 
-      - name: Naikkan frekuensi CPU big
+      - name: Naikkan frekuensi CPU big dan little
         env:
-          CPU_KHZ: ${{ inputs.cpu_big_max_khz }}
+          CPU_BIG_KHZ: ${{ inputs.cpu_big_max_khz }}
+          CPU_LITTLE_KHZ: ${{ inputs.cpu_little_max_khz }}
         run: |
           python3 - <<'PY'
           import os, re, sys
 
-          target = int(os.environ.get("CPU_KHZ", "0") or 0)
-          if target == 0:
-              print("CPU big standar (2000 MHz), tidak ada yang diubah.")
+          big = int(os.environ.get("CPU_BIG_KHZ", "0") or 0)
+          lit = int(os.environ.get("CPU_LITTLE_KHZ", "0") or 0)
+          if big == 0 and lit == 0:
+              print("CPU standar (big 2000 MHz, little 1700 MHz), tidak ada yang diubah.")
               sys.exit(0)
-          if target not in (2050000, 2100000, 2150000):
-              sys.exit("ERROR: cpu_big_max_khz harus 0, 2050000, 2100000 atau 2150000")
+          if big not in (0, 2050000, 2100000, 2150000, 2200000):
+              sys.exit("ERROR: cpu_big_max_khz harus 0, 2050000, 2100000, 2150000 atau 2200000")
+          if lit not in (0, 1800000):
+              sys.exit("ERROR: cpu_little_max_khz harus 0 atau 1800000")
 
-          OLD = 2000000
-          steps = (target - OLD) // 50000
-          dvolt = steps * 1250
-          dfy = steps * 2
           MAXV = 112000
-
           base = "drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6768/"
           OPP = base + "mtk_cpufreq_opp_table.h"
           PV = base + "mtk_cpufreq_opp_pv_table.h"
@@ -273,36 +277,76 @@ jobs:
           def wr(p, t):
               open(p, "w", encoding="utf-8", errors="surrogateescape").write(t)
 
-          t = rd(OPP)
-          for sfx in ("6768", "6768_v7", "G75"):
-              pf = re.compile(r"^(#define[ \t]+CPU_DVFS_FREQ0_L_%s[ \t]+)2000000([ \t]*/\*)" % re.escape(sfx), re.M)
-              pv = re.compile(r"^(#define[ \t]+CPU_DVFS_VOLT0_VPROC2_%s[ \t]+)(\d+)([ \t]*/\*)" % re.escape(sfx), re.M)
-              if len(pf.findall(t)) != 1 or len(pv.findall(t)) != 1:
-                  sys.exit("ERROR: baris FREQ0_L / VOLT0_VPROC2 untuk '%s' tidak ditemukan tepat satu kali" % sfx)
-              oldv = int(pv.search(t).group(2))
-              newv = oldv + dvolt
-              if newv > MAXV:
-                  sys.exit("ERROR: tegangan %d melebihi batas %d" % (newv, MAXV))
-              t = pf.sub(lambda m: m.group(1) + str(target) + m.group(2), t)
-              t = pv.sub(lambda m: m.group(1) + str(newv) + m.group(3), t)
-              print("OK opp_table [%s]: 2000000 -> %d, volt %d -> %d" % (sfx, target, oldv, newv))
-          wr(OPP, t)
+          def one(pat, t, what):
+              if len(pat.findall(t)) != 1:
+                  sys.exit("ERROR: %s tidak ditemukan tepat satu kali" % what)
 
-          t = rd(PV)
-          for name in ("FY_6768Tbl", "FY_6768Tbl_v7", "FY_G75Tbl"):
-              m = re.search(r"static unsigned int %s\[[^\n]*\n(.*?)\n\};" % re.escape(name), t, re.S)
-              if not m:
-                  sys.exit("ERROR: tabel %s tidak ditemukan" % name)
-              body = m.group(1)
-              rows = re.findall(r"\{[ \t]*2000,[ \t]*(\d+),[ \t]*1,[ \t]*1[ \t]*\}", body)
-              if len(rows) != 1:
-                  sys.exit("ERROR: baris '{ 2000, ... }' di %s ditemukan %d kali (harus 1)" % (name, len(rows)))
-              oldfy = int(rows[0])
-              newbody = re.sub(r"\{([ \t]*)2000,([ \t]*)(\d+),", lambda x: "{%s%d,%s%d," % (x.group(1), target // 1000, x.group(2), int(x.group(3)) + dfy), body, count=1)
-              t = t[:m.start(1)] + newbody + t[m.end(1):]
-              print("OK pv_table [%s]: { 2000, %d } -> { %d, %d }" % (name, oldfy, target // 1000, oldfy + dfy))
-          wr(PV, t)
-          print("Selesai. Baris 2000 MHz diganti di tempat, jumlah baris tetap 16.")
+          opp = rd(OPP)
+          pv = rd(PV)
+
+          # ===== BIG (cluster L): 2000 MHz -> target =====
+          if big:
+              if big == 2200000:
+                  fixed_volt, fixed_fy = 111875, 99
+              else:
+                  steps = (big - 2000000) // 50000
+              for sfx in ("6768", "6768_v7", "G75"):
+                  pf = re.compile(r"^(#define[ \t]+CPU_DVFS_FREQ0_L_%s[ \t]+)2000000([ \t]*/\*)" % re.escape(sfx), re.M)
+                  pvv = re.compile(r"^(#define[ \t]+CPU_DVFS_VOLT0_VPROC2_%s[ \t]+)(\d+)([ \t]*/\*)" % re.escape(sfx), re.M)
+                  one(pf, opp, "FREQ0_L_" + sfx); one(pvv, opp, "VOLT0_VPROC2_" + sfx)
+                  oldv = int(pvv.search(opp).group(2))
+                  newv = fixed_volt if big == 2200000 else oldv + steps * 1250
+                  if newv > MAXV:
+                      sys.exit("ERROR: tegangan %d melebihi batas %d" % (newv, MAXV))
+                  opp = pf.sub(lambda m: m.group(1) + str(big) + m.group(2), opp)
+                  opp = pvv.sub(lambda m: m.group(1) + str(newv) + m.group(3), opp)
+                  print("OK big opp [%s]: 2000000 -> %d, volt %d -> %d" % (sfx, big, oldv, newv))
+              for name in ("FY_6768Tbl", "FY_6768Tbl_v7", "FY_G75Tbl"):
+                  m = re.search(r"static unsigned int %s\[[^\n]*\n(.*?)\n\};" % re.escape(name), pv, re.S)
+                  if not m:
+                      sys.exit("ERROR: tabel %s tidak ditemukan" % name)
+                  body = m.group(1)
+                  rows = re.findall(r"\{[ \t]*2000,[ \t]*(\d+),[ \t]*1,[ \t]*1[ \t]*\}", body)
+                  if len(rows) != 1:
+                      sys.exit("ERROR: baris '{ 2000, ... }' di %s ditemukan %d kali (harus 1)" % (name, len(rows)))
+                  old = int(rows[0])
+                  new = fixed_fy if big == 2200000 else old + steps * 2
+                  body2 = re.sub(r"\{([ \t]*)2000,([ \t]*)(\d+),",
+                                 lambda x: "{%s%d,%s%d," % (x.group(1), big // 1000, x.group(2), new), body, count=1)
+                  pv = pv[:m.start(1)] + body2 + pv[m.end(1):]
+                  print("OK big fy [%s]: { 2000, %d } -> { %d, %d }" % (name, old, big // 1000, new))
+
+          # ===== LITTLE (cluster LL): 1700 MHz -> 1800 MHz =====
+          if lit:
+              for sfx, newv in (("6768", 100625), ("6768_v7", None)):
+                  pf = re.compile(r"^(#define[ \t]+CPU_DVFS_FREQ0_LL_%s[ \t]+)1700000([ \t]*/\*)" % re.escape(sfx), re.M)
+                  pvv = re.compile(r"^(#define[ \t]+CPU_DVFS_VOLT0_VPROC1_%s[ \t]+)(\d+)([ \t]*/\*)" % re.escape(sfx), re.M)
+                  one(pf, opp, "FREQ0_LL_" + sfx); one(pvv, opp, "VOLT0_VPROC1_" + sfx)
+                  oldv = int(pvv.search(opp).group(2))
+                  if newv is None:
+                      newv = oldv + 4375
+                  if newv > MAXV:
+                      sys.exit("ERROR: tegangan %d melebihi batas %d" % (newv, MAXV))
+                  opp = pf.sub(lambda m: m.group(1) + "1800000" + m.group(2), opp)
+                  opp = pvv.sub(lambda m: m.group(1) + str(newv) + m.group(3), opp)
+                  print("OK little opp [%s]: 1700000 -> 1800000, volt %d -> %d" % (sfx, oldv, newv))
+              for name, newfy in (("FY_6768Tbl", 81), ("FY_6768Tbl_v7", 75)):
+                  m = re.search(r"static unsigned int %s\[[^\n]*\n(.*?)\n\};" % re.escape(name), pv, re.S)
+                  if not m:
+                      sys.exit("ERROR: tabel %s tidak ditemukan" % name)
+                  body = m.group(1)
+                  rows = re.findall(r"\{[ \t]*1700,[ \t]*(\d+),[ \t]*2,[ \t]*1[ \t]*\}", body)
+                  if len(rows) != 1:
+                      sys.exit("ERROR: baris '{ 1700, ... }' di %s ditemukan %d kali (harus 1)" % (name, len(rows)))
+                  body2 = re.sub(r"\{([ \t]*)1700,([ \t]*)(\d+),([ \t]*)2,",
+                                 lambda x: "{%s1800,%s%d,%s1," % (x.group(1), x.group(2), newfy, x.group(4)), body, count=1)
+                  pv = pv[:m.start(1)] + body2 + pv[m.end(1):]
+                  print("OK little fy [%s]: { 1700, %s, 2 } -> { 1800, %d, 1 }" % (name, rows[0], newfy))
+              print("G75: LL sudah 1800 MHz dari pabrik, tidak diubah.")
+
+          wr(OPP, opp)
+          wr(PV, pv)
+          print("Selesai. Baris teratas diganti di tempat, jumlah baris tetap 16.")
           PY
           echo "===== Perubahan CPU ====="
           git diff -- drivers/misc/mediatek/base/power/cpufreq_v1 | grep -E "^[+-][^+-]" || true
