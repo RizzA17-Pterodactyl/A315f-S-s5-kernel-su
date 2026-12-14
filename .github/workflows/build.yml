@@ -29,7 +29,7 @@ jobs:
           git clone --depth=1 https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU-Next
 
           # 2. Clone commit terbaru SuSFS branch kernel-4.14
-          git clone --depth=1 -b kernel-4.14 https://gitlab.com/simonpunk/susfs4ksu.git ~/susfs4ksu
+          git clone --depth=1 --single-branch -b kernel-4.14 https://gitlab.com/simonpunk/susfs4ksu.git ~/susfs4ksu
           cp -r ~/susfs4ksu/kernel_patches/fs/* fs/
           cp -r ~/susfs4ksu/kernel_patches/include/linux/* include/linux/
           patch -p1 --fuzz=3 < ~/susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch || true
@@ -103,7 +103,7 @@ jobs:
             [ -f "$f" ] && sed -i 's/->mnt\./->mnt->/g' "$f"
           done
 
-          # 6. Zero-KProbes Manual Inline Hooks (exec, open, read, stat, input)
+          # 6. Zero-KProbes Manual Inline Hooks (vfs_read dipakai untuk read_write.c)
           python3 - << 'PYEOF'
           def inject_hook(filepath, anchor, decl, call):
               try:
@@ -138,7 +138,7 @@ jobs:
 
           inject_hook(
               "fs/read_write.c",
-              "SYSCALL_DEFINE3(read,",
+              "ssize_t vfs_read(",
               "#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);\n#endif",
               "#ifdef CONFIG_KSU\n\tif (unlikely(ksu_vfs_read_hook))\n\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n#endif"
           )
@@ -225,7 +225,6 @@ jobs:
             cp out/arch/arm64/boot/Image AnyKernel3/
           fi
 
-          # Download official ksud v1.1.1 (aarch64) ke dalam root zip AnyKernel3
           curl -fL "https://github.com/KernelSU-Next/KernelSU-Next/releases/download/v1.1.1/ksud-aarch64-linux-android" -o AnyKernel3/ksud || \
           curl -fL "https://github.com/KernelSU-Next/KernelSU-Next/releases/latest/download/ksud-aarch64-linux-android" -o AnyKernel3/ksud
           chmod 755 AnyKernel3/ksud
