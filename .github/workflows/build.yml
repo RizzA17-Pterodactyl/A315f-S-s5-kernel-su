@@ -36,7 +36,7 @@ jobs:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 1500M
     steps:
-      - name: Checkout
+      - name: Checkout kernel source
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
@@ -67,6 +67,7 @@ jobs:
         run: |
           if grep -q "physwizz" Makefile; then
             sed -i '/physwizz/s/^/#/' Makefile
+            echo "Hardcoded path disabled."
           fi
 
       - name: Link cpio for kheaders step
@@ -74,30 +75,41 @@ jobs:
           mkdir -p tools/build
           ln -sf "$(command -v cpio)" tools/build/cpio
 
-      - name: Verify / repair KernelSU builtin integration
+      - name: Clone and integrate SukiSU Nova (builtin branch)
         run: |
-          if [ ! -d KernelSU/kernel ]; then
-            echo "::error::KernelSU/kernel directory missing from repo."
-            exit 1
-          fi
-          if [ ! -L drivers/kernelsu ]; then
-            rm -rf drivers/kernelsu
-            ln -sf ../KernelSU/kernel drivers/kernelsu
-          fi
-          grep -q "kernelsu" drivers/Makefile || { echo "::error::Makefile missing entry"; exit 1; }
-          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || { echo "::error::Kconfig missing source line"; exit 1; }
+          git clone --depth=1 -b builtin https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
+          echo "### SukiSU Nova commit used ###"
+          git -C KernelSU log -1 --oneline
+          rm -rf KernelSU/.git
+
+          # symlink driver tree (idempotent)
+          rm -rf drivers/kernelsu
+          ln -sf ../KernelSU/kernel drivers/kernelsu
+
+          # wire into Kbuild if not already present
+          grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+            sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+          ls -la drivers/kernelsu
+          tail -5 drivers/Kconfig
+          tail -2 drivers/Makefile
 
       - name: Fetch and apply SUSFS patches (kernel-4.14 branch)
         continue-on-error: true
         run: |
           git clone --depth=50 -b kernel-4.14 https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
           git -C susfs4ksu log -5 --oneline
+
           cp susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch KernelSU/ || true
           cp susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch . || true
           cp susfs4ksu/kernel_patches/fs/* fs/ || true
           cp susfs4ksu/kernel_patches/include/linux/* include/linux/ || true
-          cd KernelSU && patch -p1 --fuzz=3 --reject-file=../susfs_ksu_rejects.diff < 10_enable_susfs_for_ksu.patch || true
-          cd .. && patch -p1 --fuzz=3 --reject-file=susfs_kernel_rejects.diff < 50_add_susfs_in_kernel-4.14.patch || true
+
+          cd KernelSU
+          patch -p1 --fuzz=3 --reject-file=../susfs_ksu_rejects.diff < 10_enable_susfs_for_ksu.patch || true
+          cd ..
+          patch -p1 --fuzz=3 --reject-file=susfs_kernel_rejects.diff < 50_add_susfs_in_kernel-4.14.patch || true
 
       - name: Upload patch reject logs (if any)
         if: always()
@@ -162,7 +174,6 @@ jobs:
           cp -v $GITHUB_WORKSPACE/out/arch/arm64/boot/Image .
           ZIP="A31-SukiSUNova-SUSFS-${{ github.run_number }}.zip"
           zip -r9 "$GITHUB_WORKSPACE/dist/$ZIP" *
-          echo "Packaged $ZIP"
 
       - name: Upload kernel image
         uses: actions/upload-artifact@v4
