@@ -1,226 +1,68 @@
-name: Build SM-A315F (A31) kernel — SukiSU Nova + SUSFS
+name: Build A31 kernel - SukiSU Nova
 
 on:
-  push:
-    branches: [ main ]
-    tags:
-      - 'v*'
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'LICENSE'
-      - '.gitignore'
   workflow_dispatch:
-    inputs:
-      selinux_mode:
-        description: 'SELinux Mode'
-        required: true
-        type: choice
-        default: 'enforcing'
-        options: ['permissive', 'enforcing']
-
-permissions:
-  contents: write
-
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   build:
-    name: Build kernel + AnyKernel3
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     env:
-      USE_CCACHE: "1"
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 1500M
+      MK: >-
+        make O=out ARCH=arm64 CC=clang-11 CLANG_TRIPLE=aarch64-linux-gnu-
+        CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+        CONFIG_SECTION_MISMATCH_WARN_ONLY=y
     steps:
-      - name: Checkout kernel source
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
+      - uses: actions/checkout@v4
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
-          sudo apt-get clean
-          df -h
-
-      - name: Install build dependencies
+      - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential bc bison flex libssl-dev libelf-dev lz4 ccache cpio kmod \
-            zip unzip file python3 jq clang-11 \
-            binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi \
-            gcc-arm-linux-gnueabi libncurses5-dev
+            build-essential bc bison flex libssl-dev libelf-dev lz4 cpio kmod \
+            zip unzip python3 clang-11 binutils-aarch64-linux-gnu \
+            binutils-arm-linux-gnueabi gcc-arm-linux-gnueabi
 
-      - name: Cache ccache
-        uses: actions/cache@v4
-        with:
-          path: .ccache
-          key: ccache-a31-${{ github.sha }}
-          restore-keys: |
-            ccache-a31-
-
-      - name: Neutralize hardcoded CROSS_COMPILE path (physwizz)
+      - name: Prepare source
         run: |
-          if grep -q "physwizz" Makefile; then
-            sed -i '/physwizz/s/^/#/' Makefile
-            echo "Hardcoded path disabled."
-          fi
-
-      - name: Link cpio for kheaders step
-        run: |
+          sed -i '/physwizz/s/^/#/' Makefile
           mkdir -p tools/build
           ln -sf "$(command -v cpio)" tools/build/cpio
 
-      - name: Clone and integrate SukiSU Nova (builtin branch)
-        run: |
           git clone --depth=1 -b builtin https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
-          echo "### SukiSU Nova commit used ###"
-          git -C KernelSU log -1 --oneline
-          rm -rf KernelSU/.git
-
           rm -rf drivers/kernelsu
           ln -sf ../KernelSU/kernel drivers/kernelsu
-
-          grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+          grep -q kernelsu drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
             sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-          ls -la drivers/kernelsu
-          tail -5 drivers/Kconfig
-          tail -2 drivers/Makefile
-
-      - name: Fetch and apply SUSFS patches (kernel-4.14 branch)
-        continue-on-error: true
+      - name: Configure
         run: |
-          git clone --depth=50 -b kernel-4.14 https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
-          git -C susfs4ksu log -5 --oneline
+          $MK a31_defconfig
+          for c in $(grep -E '^CONFIG_(UH|UH_[A-Z0-9_]*|RKP[A-Z0-9_]*|KDP[A-Z0-9_]*|RUSTUH[A-Z0-9_]*|FASTUH[A-Z0-9_]*|SECURITY_DEFEX)=y' out/.config | sed 's/^CONFIG_//; s/=y$//'); do
+            echo "Disable $c"
+            scripts/config --file out/.config -d "$c"
+          done
+          scripts/config --file out/.config -d KSU_SUSFS -e KSU -e KSU_TAMPER_SYSCALL_TABLE
+          $MK olddefconfig
+          grep -E 'RKP|KDP|DEFEX|CONFIG_UH|CONFIG_KSU' out/.config || true
+          grep -q '^CONFIG_KSU=y' out/.config
+          grep -q '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' out/.config
 
-          cp susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch KernelSU/ || true
-          cp susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch . || true
-          cp susfs4ksu/kernel_patches/fs/* fs/ || true
-          cp susfs4ksu/kernel_patches/include/linux/* include/linux/ || true
-
-          cd KernelSU
-          patch -p1 --fuzz=3 --reject-file=../susfs_ksu_rejects.diff < 10_enable_susfs_for_ksu.patch || true
-          cd ..
-          patch -p1 --fuzz=3 --reject-file=susfs_kernel_rejects.diff < 50_add_susfs_in_kernel-4.14.patch || true
-
-      - name: Upload patch reject logs (if any)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: susfs-patch-rejects-${{ github.run_number }}
-          path: |
-            **/*.rej
-            susfs_*_rejects.diff
-          if-no-files-found: ignore
-
-      - name: Configure defconfig
-        run: |
-          make O=out ARCH=arm64 CC="ccache clang-11" CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            CONFIG_SECTION_MISMATCH_WARN_ONLY=y a31_defconfig
-
-          scripts/config --file out/.config -e KSU
-          scripts/config --file out/.config -e KSU_TAMPER_SYSCALL_TABLE
-          scripts/config --file out/.config -e KSU_SUSFS
-          scripts/config --file out/.config -e KSU_SUSFS_SUS_PATH
-          scripts/config --file out/.config -e KSU_SUSFS_SUS_MOUNT
-          scripts/config --file out/.config -e KSU_SUSFS_SUS_KSTAT
-          scripts/config --file out/.config -e KSU_SUSFS_TRY_UMOUNT
-          scripts/config --file out/.config -e KSU_SUSFS_SPOOF_UNAME
-          scripts/config --file out/.config -d KSU_SUSFS_SUS_SU
-
-          SELINUX_MODE="${{ inputs.selinux_mode || 'enforcing' }}"
-          if [ "$SELINUX_MODE" = "permissive" ]; then
-            scripts/config --file out/.config -e ALWAYS_PERMISSIVE || true
-          fi
-
-          make O=out ARCH=arm64 CC="ccache clang-11" CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            olddefconfig
-          grep -E "CONFIG_KSU=y|TAMPER_SYSCALL_TABLE|CONFIG_KSU_SUSFS=y" out/.config
-
-      - name: Build kernel
+      - name: Build
         run: |
           set -o pipefail
-          make -j$(nproc) O=out ARCH=arm64 CC="ccache clang-11" CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            CONFIG_SECTION_MISMATCH_WARN_ONLY=y KCFLAGS="-w" 2>&1 | tee build.log
-          test -f out/arch/arm64/boot/Image
+          $MK -j$(nproc) KCFLAGS=-w 2>&1 | tee build.log
 
-      - name: Show build errors (on failure)
+      - name: Show errors
         if: failure()
-        run: |
-          echo "=== All make failure markers (***) ==="
-          grep -n '\*\*\*' build.log || true
+        run: grep -n -E 'error:|undefined reference|\*\*\*' build.log | head -40
 
-          echo ""
-          echo "=== Compiler diagnostic block for fs/namespace.c ==="
-          grep -n -B5 -A40 "namespace\.c" build.log | head -150 || echo "No namespace.c diagnostic found"
-
-          echo ""
-          echo "=== Any ': error:' compiler lines anywhere in the log ==="
-          grep -n ': error:' build.log | head -30 || echo "No ': error:' lines found"
-
-      - name: ccache stats
-        run: ccache -s | tee ccache-stats.txt
-
-      - name: Fetch matching SukiSU Nova Manager APK
-        run: |
-          mkdir -p dist
-          API_JSON=$(curl -sL https://api.github.com/repos/SukiSU-Nova/SukiSU-Nova/releases/latest)
-          APK_URL=$(echo "$API_JSON" | jq -r '.assets[] | select(.name | test("arm64.*\\.apk$"; "i")) | .browser_download_url' | head -n1)
-          [ -n "$APK_URL" ] && [ "$APK_URL" != "null" ] && curl -LSs "$APK_URL" -o dist/SukiSU_Nova_manager.apk || echo "::warning::No matching manager APK found."
-
-      - name: Package AnyKernel3
-        run: |
-          mkdir -p staging && cd staging
-          git clone --depth=1 https://github.com/Edhic1/AnyKernel3.git -b Samsung_A31 . || \
-            git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git .
-          rm -rf .git README.md
-          cp -v $GITHUB_WORKSPACE/out/arch/arm64/boot/Image .
-          ZIP="A31-SukiSUNova-SUSFS-${{ github.run_number }}.zip"
-          zip -r9 "$GITHUB_WORKSPACE/dist/$ZIP" *
-
-      - name: Upload kernel image
-        uses: actions/upload-artifact@v4
-        with:
-          name: A31-Image-${{ github.run_number }}
-          path: out/arch/arm64/boot/Image
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload AnyKernel3 + APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: A31-AnyKernel3-${{ github.run_number }}
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload build log
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: A31-build-log-${{ github.run_number }}
+          name: A31-result
           path: |
+            out/arch/arm64/boot/Image*
+            out/.config
             build.log
-            ccache-stats.txt
-          if-no-files-found: ignore
-          retention-days: 30
-
-      - name: Publish GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*
-          generate_release_notes: true
-          draft: false
-          prerelease: false
