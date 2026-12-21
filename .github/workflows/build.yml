@@ -158,11 +158,18 @@ jobs:
       - name: Show build errors (on failure)
         if: failure()
         run: |
-          echo "=== First real errors found in build.log ==="
-          grep -n -m5 -E "error:|Error [0-9]+|No such file|not found|undefined reference|fatal error" build.log || echo "No obvious error: lines found, showing tail instead"
+          echo "=== All make failure markers (***) in order ==="
+          grep -n '\*\*\*' build.log || echo "No *** markers found at all — unusual, showing tail"
+
           echo ""
-          echo "=== Last 50 lines of build.log ==="
-          tail -50 build.log
+          echo "=== Context around the LAST (deepest/root-cause) failure marker ==="
+          LAST_LINE=$(grep -n '\*\*\*' build.log | tail -1 | cut -d: -f1)
+          if [ -n "$LAST_LINE" ]; then
+            START=$([ "$LAST_LINE" -gt 60 ] && echo $((LAST_LINE - 60)) || echo 1)
+            sed -n "${START},${LAST_LINE}p" build.log
+          else
+            tail -80 build.log
+          fi
 
       - name: ccache stats
         run: ccache -s | tee ccache-stats.txt
