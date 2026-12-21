@@ -1,331 +1,301 @@
-name: Build kyy-ksun-susfs Enforcing
+name: Build Samsung Galaxy A31 (SukiSU Nova + SUSFS)
 
 on:
   workflow_dispatch:
+    inputs:
+      selinux_mode:
+        description: 'SELinux Mode'
+        required: true
+        type: choice
+        default: 'enforcing'
+        options:
+          - 'both'
+          - 'permissive'
+          - 'enforcing'
+      make_release:
+        description: 'Create/Update GitHub Release on Success'
+        required: false
+        type: boolean
+        default: true
+      release_tag:
+        description: 'Release Tag'
+        required: false
+        type: string
+        default: 'v1.0.0-susfs'
+
+permissions:
+  contents: write
 
 jobs:
-  build:
-    runs-on: ubuntu-22.04
+  matrix_prep:
+    name: Setup Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
-      - name: 1. Checkout Kernel Source
+      - id: set-matrix
+        run: |
+          SE_MODE="${{ inputs.selinux_mode }}"
+          python3 -c "
+          import json, os
+          modes = ['permissive', 'enforcing'] if '$SE_MODE' == 'both' else ['$SE_MODE']
+          matrix = {'include': [{'selinux_mode': m} for m in modes]}
+          print('Generated Matrix:', json.dumps(matrix))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('matrix=' + json.dumps(matrix) + '\n')
+          "
+
+  build:
+    name: Build A31 (${{ matrix.selinux_mode }})
+    needs: matrix_prep
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.matrix_prep.outputs.matrix) }}
+
+    steps:
+      - name: Free Runner Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune -a -f || true
+          df -h
+
+      - name: Checkout Kernel Source
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - name: 2. Install Build Dependencies
+      - name: Install Build Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential cpio curl flex git libelf-dev libncurses5-dev libssl-dev python2 python3 unzip wget zip gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev lz4 cpio kmod git curl \
+            zip unzip file python3 jq clang-11 lld-11 llvm-11 \
+            gcc-arm-linux-gnueabi libncurses5-dev
 
-      - name: 3. Setup GCC 4.9 Toolchain
+      - name: Setup Swap Memory
         run: |
-          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git ~/gcc49
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
 
-      - name: 4. Integrate KSUN v1.1.1 + Latest SuSFS (4.14) + OverlayFS Mount & Manual Hooks
+      - name: Neutralize hardcoded CROSS_COMPILE path (physwizz)
         run: |
-          # 1. Clone KernelSU-Next v1.1.1 (Protocol 12851)
-          rm -rf KernelSU KernelSU-Next drivers/kernelsu
-          git clone --depth=1 -b v1.1.1 https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU-Next || \
-          git clone --depth=1 https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU-Next
-
-          # 2. Clone commit terbaru SuSFS branch kernel-4.14
-          git clone --depth=1 --single-branch -b kernel-4.14 https://gitlab.com/simonpunk/susfs4ksu.git ~/susfs4ksu
-          cp -r ~/susfs4ksu/kernel_patches/fs/* fs/
-          cp -r ~/susfs4ksu/kernel_patches/include/linux/* include/linux/
-          patch -p1 --fuzz=3 < ~/susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch || true
-
-          if [ -f ~/susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch ]; then
-            patch -d KernelSU-Next -p1 --fuzz=3 < ~/susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch || true
-          fi
-
-          if [ -f KernelSU-Next/kernel/supercall/dispatch.c ] && ! grep -q "susfs.h" KernelSU-Next/kernel/supercall/dispatch.c; then
-            sed -i '1i #ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs.h>\n#endif' KernelSU-Next/kernel/supercall/dispatch.c
-          fi
-
-          # 3. Kompatibilitas API kernel 4.14 (access_ok 3-argumen & static_call)
-          find KernelSU-Next/kernel -type f \( -name "*.c" -o -name "*.h" \) -exec \
-            sed -i 's|#include <linux/static_call.h>|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#include <linux/static_call.h>\n#endif|g' {} +
-          python3 -c 'import glob, re; [open(p, "w").write(re.sub(r"\baccess_ok\(\s*([^,()]+(?:\([^()]*\)[^,()]*)*),\s*([^,()]+(?:\([^()]*\)[^,()]*)*)\)", r"access_ok(VERIFY_WRITE, \1, \2)", open(p).read())) for p in glob.glob("KernelSU-Next/kernel/**/*.[ch]", recursive=True)]'
-
-          # 4. Sisipkan definisi IDA & konstanta SuSFS tepat sebelum mnt_id_start di fs/namespace.c
-          python3 - << 'PYEOF'
-          p = "fs/namespace.c"
-          s = open(p).read()
-          if "susfs_mnt_id_ida" not in s and "static int mnt_id_start" in s:
-              inject = """#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-          #include <linux/susfs_def.h>
-          #ifndef DEFAULT_SUS_MNT_ID
-          #define DEFAULT_SUS_MNT_ID 100000
-          #endif
-          #ifndef DEFAULT_SUS_MNT_ID_FOR_KSU_PROC_UNSHARE
-          #define DEFAULT_SUS_MNT_ID_FOR_KSU_PROC_UNSHARE 1000000
-          #endif
-          #ifndef DEFAULT_SUS_MNT_GROUP_ID
-          #define DEFAULT_SUS_MNT_GROUP_ID 1000
-          #endif
-          #ifndef CL_COPY_MNT_NS
-          #define CL_COPY_MNT_NS BIT(25)
-          #endif
-          #ifndef CL_ZYGOTE_COPY_MNT_NS
-          #define CL_ZYGOTE_COPY_MNT_NS BIT(26)
-          #endif
-          static DEFINE_IDA(susfs_mnt_id_ida);
-          static DEFINE_IDA(susfs_mnt_group_ida);
-          static int susfs_mnt_id_start = DEFAULT_SUS_MNT_ID;
-          static int susfs_mnt_group_start = DEFAULT_SUS_MNT_GROUP_ID;
-          #endif
-          """
-              s = s.replace("static int mnt_id_start", inject + "static int mnt_id_start", 1)
-
-          if "int path_umount(" not in s:
-              hook = """
-          int path_umount(struct path *path, int flags)
-          {
-          \tstruct mount *mnt = real_mount(path->mnt);
-          \tint ret;
-          \tret = can_umount(path, flags);
-          \tif (!ret)
-          \t\tret = do_umount(mnt, flags);
-          \tdput(path->dentry);
-          \tmntput_no_expire(mnt);
-          \treturn ret;
-          }
-          EXPORT_SYMBOL(path_umount);
-          """
-              s += hook
-
-          # Pastikan struct mount.mnt diakses memakai titik (.), bukan panah (->)
-          s = s.replace("mnt->mnt->", "mnt->mnt.")
-          open(p, "w").write(s)
-          PYEOF
-
-          if ! grep -q "susfs_is_current_ksu_domain" fs/susfs.c; then
-            cat << 'EOF' >> fs/susfs.c
-
-          #include <linux/security.h>
-          bool susfs_is_current_ksu_domain(void)
-          {
-          	u32 sid = 0;
-          	char *secdata = NULL;
-          	u32 seclen = 0;
-          	bool ret = false;
-          	security_task_getsecid(current, &sid);
-          	if (sid && security_secid_to_secctx(sid, &secdata, &seclen) == 0 && secdata) {
-          		if (seclen > 0 && strnstr(secdata, ":su:", seclen))
-          			ret = true;
-          		security_release_secctx(secdata, seclen);
-          	}
-          	return ret;
-          }
-          EXPORT_SYMBOL(susfs_is_current_ksu_domain);
-          EOF
-          fi
-
-          # 5. Fix pointer struct mount hanya pada file SuSFS yang memakai pointer struct mount*
-          for f in fs/statfs.c fs/susfs.c fs/sus_su.c fs/proc_namespace.c fs/stat.c fs/dcache.c fs/readdir.c fs/proc/fd.c fs/proc/task_mmu.c fs/notify/fdinfo.c; do
-            [ -f "$f" ] && sed -i 's/mnt->mnt->/mnt->mnt./g' "$f"
-          done
-
-          # 6. Zero-KProbes Manual Inline Hooks (vfs_read dipakai untuk read_write.c)
-          python3 - << 'PYEOF'
-          def inject_hook(filepath, anchor, decl, call):
-              try:
-                  with open(filepath, "r") as f:
-                      content = f.read()
-                  if call.strip().split("(")[0] in content:
-                      return
-                  if anchor in content:
-                      content = content.replace(anchor, decl + "\n" + anchor, 1)
-                      idx = content.find(anchor)
-                      brace = content.find("{", idx)
-                      if brace != -1:
-                          content = content[:brace+1] + "\n" + call + content[brace+1:]
-                      with open(filepath, "w") as f:
-                          f.write(content)
-              except Exception as e:
-                  print(f"Skip {filepath}: {e}")
-
-          inject_hook(
-              "fs/exec.c",
-              "static int do_execveat_common(",
-              "#ifdef CONFIG_KSU\nextern bool ksu_execveat_hook __read_mostly;\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\nextern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif",
-              "#ifdef CONFIG_KSU\n\tif (unlikely(ksu_execveat_hook))\n\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n\telse\n\t\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n#endif"
-          )
-
-          inject_hook(
-              "fs/open.c",
-              "SYSCALL_DEFINE4(faccessat,",
-              "#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif",
-              "#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif"
-          )
-
-          inject_hook(
-              "fs/read_write.c",
-              "ssize_t vfs_read(",
-              "#ifdef CONFIG_KSU\nextern bool ksu_vfs_read_hook __read_mostly;\nextern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);\n#endif",
-              "#ifdef CONFIG_KSU\n\tif (unlikely(ksu_vfs_read_hook))\n\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n#endif"
-          )
-
-          inject_hook(
-              "fs/stat.c",
-              "int vfs_statx(",
-              "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif",
-              "#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flags);\n#endif"
-          )
-
-          inject_hook(
-              "drivers/input/input.c",
-              "void input_event(",
-              "#ifdef CONFIG_KSU\nextern bool ksu_input_hook __read_mostly;\nextern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n#endif",
-              "#ifdef CONFIG_KSU\n\tif (unlikely(ksu_input_hook))\n\t\tksu_handle_input_handle_event(&type, &code, &value);\n#endif"
-          )
-          PYEOF
-
-          # 7. Link KernelSU-Next ke drivers/kernelsu
-          ln -sf "$(realpath --relative-to="drivers" "KernelSU-Next/kernel")" "drivers/kernelsu"
-          grep -q "kernelsu" drivers/Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> drivers/Makefile
-          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-
-      - name: 5. Configure & Build Kernel (Enforcing + OverlayFS + SuSFS + LZO-RLE + BBR)
-        run: |
-          export ARCH=arm64
-          export ANDROID_MAJOR_VERSION=r
-          export PATH="$HOME/gcc49/bin:$(pwd)/toolchain/clang/host/linux-x86/clang-r383902/bin:$PATH"
-
-          ARGS="ARCH=arm64 ANDROID_MAJOR_VERSION=r CC=$(pwd)/toolchain/clang/host/linux-x86/clang-r383902/bin/clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=$HOME/gcc49/bin/aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-gnueabi- KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y"
-
-          make O=out $ARGS a31_defconfig
-          ./scripts/config --file out/.config \
-            --set-str CONFIG_LOCALVERSION "-kyy-ksun-susfs" \
-            -e CONFIG_SECURITY_SELINUX \
-            -d CONFIG_SECURITY_SELINUX_DEVELOP \
-            -e CONFIG_KSU \
-            -d CONFIG_KSU_KPROBES_HOOK \
-            -d CONFIG_KPROBES \
-            -d CONFIG_KPROBE_EVENTS \
-            -e CONFIG_OVERLAY_FS \
-            -e CONFIG_KSU_SUSFS \
-            -e CONFIG_KSU_SUSFS_SUS_PATH \
-            -e CONFIG_KSU_SUSFS_SUS_MOUNT \
-            -e CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT \
-            -e CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT \
-            -e CONFIG_KSU_SUSFS_SUS_KSTAT \
-            -e CONFIG_KSU_SUSFS_TRY_UMOUNT \
-            -e CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT \
-            -e CONFIG_KSU_SUSFS_SPOOF_UNAME \
-            -e CONFIG_KSU_SUSFS_ENABLE_LOG \
-            -e CONFIG_KSU_SUSFS_OPEN_REDIRECT \
-            -e CONFIG_KSU_SUSFS_SUS_MAP \
-            -e CONFIG_ZRAM \
-            -e CONFIG_CRYPTO_LZO \
-            -e CONFIG_ZSMALLOC \
-            -e CONFIG_CPU_FREQ_GOV_SCHEDUTIL \
-            -e CONFIG_SCHED_TUNE \
-            -e CONFIG_TCP_CONG_ADVANCED \
-            -e CONFIG_TCP_CONG_BBR \
-            -e CONFIG_DEFAULT_BBR \
-            --set-str CONFIG_DEFAULT_TCP_CONG "bbr" \
-            -e CONFIG_WQ_POWER_EFFICIENT_DEFAULT \
-            -e CONFIG_PM_AUTOSLEEP \
-            -d CONFIG_UH \
-            -d CONFIG_RKP \
-            -d CONFIG_KDP \
-            -d CONFIG_SECURITY_DEFEX \
-            -d CONFIG_PROCA \
-            -d CONFIG_FIVE
-
-          make O=out $ARGS olddefconfig
-          make -j$(nproc) O=out $ARGS || make -j1 O=out $ARGS
-
-      - name: 6. Package AnyKernel3 with Embedded Official ksud v1.1.1
-        run: |
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
-          if [ -f out/arch/arm64/boot/Image.gz-dtb ]; then
-            cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
-          elif [ -f out/arch/arm64/boot/Image.gz ]; then
-            cp out/arch/arm64/boot/Image.gz AnyKernel3/
+          if grep -q "physwizz" Makefile; then
+            sed -i '/physwizz/s/^/#/' Makefile
+            echo "Hardcoded path disabled."
           else
-            cp out/arch/arm64/boot/Image AnyKernel3/
+            echo "No hardcoded physwizz path found, skipping."
           fi
 
-          curl -fL "https://github.com/KernelSU-Next/KernelSU-Next/releases/download/v1.1.1/ksud-aarch64-linux-android" -o AnyKernel3/ksud || \
-          curl -fL "https://github.com/KernelSU-Next/KernelSU-Next/releases/latest/download/ksud-aarch64-linux-android" -o AnyKernel3/ksud
-          chmod 755 AnyKernel3/ksud
+      - name: Link cpio for kheaders step
+        run: |
+          mkdir -p tools/build
+          ln -sf "$(command -v cpio)" tools/build/cpio
 
-          cat << 'EOF' > AnyKernel3/anykernel.sh
-          ### AnyKernel3 Ramdisk Mod Script
-          ## osm0sis @ xda-developers
-
-          ### AnyKernel setup
-          # global properties
-          properties() { '
-          kernel.string=kyy-ksun-susfs (Enforcing) for SM-A31
-          do.devicecheck=0
-          do.modules=0
-          do.systemless=1
-          do.cleanup=1
-          do.cleanuponabort=0
-          device.name1=a31
-          device.name2=a31nsxx
-          device.name3=sm-a315g
-          device.name4=sm-a315f
-          device.name5=sm-a315n
-          supported.versions=
-          supported.patchlevels=
-          supported.vendorpatchlevels=
-          '; } # end properties
-
-          ### AnyKernel install
-          ## boot files attributes
-          boot_attributes() {
-          set_perm_recursive 0 0 755 644 $RAMDISK/*;
-          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
-          } # end attributes
-
-          # boot shell variables
-          BLOCK=boot;
-          IS_SLOT_DEVICE=0;
-          RAMDISK_COMPRESSION=auto;
-          PATCH_VBMETA_FLAG=auto;
-
-          # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
-          . tools/ak3-core.sh;
-
-          # boot install
-          dump_boot; # use split_boot to skip ramdisk unpack, e.g. for devices with init_boot ramdisk
-
-          write_boot; # use flash_boot to skip ramdisk repack, e.g. for devices with init_boot ramdisk
-          ## end boot install
-
-          # Auto-update /data/adb/ksud with official v1.1.1 and tune ZRAM to lzo-rle
-          mount /data 2>/dev/null
-          if [ -d /data/adb ]; then
-            ui_print "- Updating /data/adb/ksud to official v1.1.1..."
-            cp -f $home/ksud /data/adb/ksud 2>/dev/null
-            chmod 755 /data/adb/ksud 2>/dev/null
-            chown 0:0 /data/adb/ksud 2>/dev/null
-            chcon u:object_r:ksud_exec:s0 /data/adb/ksud 2>/dev/null || chcon u:object_r:system_file:s0 /data/adb/ksud 2>/dev/null
-            rm -f /data/adb/ksud.sock /data/adb/ksu/ksud.sock 2>/dev/null
-            # Reset Zygisk Next crash lock to recover daemon
-            rm -f /data/adb/zygisksu/.abort_msg /data/adb/zygisksu/hook_status 2>/dev/null
-            # Disable crashing zygisk_vector to prevent system_server bootloop
-            if [ -d /data/adb/modules/zygisk_vector ]; then
-              ui_print "- Disabling zygisk_vector to prevent system_server crash loop..."
-              touch /data/adb/modules/zygisk_vector/disable 2>/dev/null
-            fi
-            # Configure boot service for ZRAM lzo-rle compression
-            mkdir -p /data/adb/service.d 2>/dev/null
-            echo '#!/system/bin/sh' > /data/adb/service.d/99-zram.sh 2>/dev/null
-            echo 'echo lzo-rle > /sys/block/zram0/comp_algorithm 2>/dev/null' >> /data/adb/service.d/99-zram.sh 2>/dev/null
-            chmod 755 /data/adb/service.d/99-zram.sh 2>/dev/null
+      - name: Verify / repair KernelSU builtin integration
+        run: |
+          if [ ! -d KernelSU/kernel ]; then
+            echo "::error::KernelSU/kernel directory missing from repo."
+            exit 1
           fi
-          EOF
+          if [ ! -L drivers/kernelsu ]; then
+            echo "drivers/kernelsu is not a symlink, recreating."
+            rm -rf drivers/kernelsu
+            ln -sf ../KernelSU/kernel drivers/kernelsu
+          fi
+          grep -q "kernelsu" drivers/Makefile || { echo "::error::drivers/Makefile missing entry"; exit 1; }
+          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || { echo "::error::drivers/Kconfig missing source line"; exit 1; }
+          echo "KernelSU integration OK"
 
-          cd AnyKernel3
-          zip -r9 ../kyy-ksun-susfs.zip * -x .git README.md *placeholder
+      - name: Fetch and apply SUSFS patches (kernel-4.14 branch)
+        id: susfs
+        continue-on-error: true
+        run: |
+          git clone --depth=50 -b kernel-4.14 https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
+          echo "### SUSFS commit info used in this build ###"
+          git -C susfs4ksu log -5 --oneline
+          SUSFS_COMMIT=$(git -C susfs4ksu rev-parse --short HEAD)
+          echo "commit=$SUSFS_COMMIT" >> $GITHUB_OUTPUT
 
-      - name: 7. Upload Flashable Zip
+          cp susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch KernelSU/ || true
+          cp susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.14.patch . || true
+          cp susfs4ksu/kernel_patches/fs/* fs/ || true
+          cp susfs4ksu/kernel_patches/include/linux/* include/linux/ || true
+
+          cd KernelSU
+          patch -p1 --fuzz=3 --reject-file=../susfs_ksu_rejects.diff < 10_enable_susfs_for_ksu.patch || true
+          cd ..
+          patch -p1 --fuzz=3 --reject-file=susfs_kernel_rejects.diff < 50_add_susfs_in_kernel-4.14.patch || true
+
+      - name: Report any SUSFS patch rejects
+        run: |
+          shopt -s nullglob
+          rejects=(*.rej susfs_*_rejects.diff)
+          if [ ${#rejects[@]} -gt 0 ]; then
+            echo "::warning::Some SUSFS patch hunks failed to apply. Check susfs-patch-rejects artifact."
+          else
+            echo "All SUSFS patches applied cleanly."
+          fi
+
+      - name: Upload patch reject logs (if any)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: kyy-ksun-susfs
-          path: kyy-ksun-susfs.zip
+          name: susfs-patch-rejects-${{ matrix.selinux_mode }}
+          path: |
+            **/*.rej
+            susfs_*_rejects.diff
+          if-no-files-found: ignore
+
+      - name: Configure Kernel Defconfig
+        run: |
+          make O=out ARCH=arm64 CC=clang-11 CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            CONFIG_SECTION_MISMATCH_WARN_ONLY=y a31_defconfig
+
+          # Base root + SUSFS config
+          scripts/config --file out/.config -e KSU
+          scripts/config --file out/.config -e KSU_TAMPER_SYSCALL_TABLE
+          scripts/config --file out/.config -e KSU_SUSFS
+          scripts/config --file out/.config -e KSU_SUSFS_SUS_PATH
+          scripts/config --file out/.config -e KSU_SUSFS_SUS_MOUNT
+          scripts/config --file out/.config -e KSU_SUSFS_SUS_KSTAT
+          scripts/config --file out/.config -e KSU_SUSFS_TRY_UMOUNT
+          scripts/config --file out/.config -e KSU_SUSFS_SPOOF_UNAME
+          scripts/config --file out/.config -e KSU_SUSFS_ENABLE_LOG
+          scripts/config --file out/.config -d KSU_SUSFS_SUS_SU
+
+          # SELinux mode
+          SELINUX_MODE="${{ matrix.selinux_mode }}"
+          if [ "$SELINUX_MODE" = "permissive" ]; then
+            scripts/config --file out/.config -e ALWAYS_PERMISSIVE || true
+          else
+            scripts/config --file out/.config -d ALWAYS_PERMISSIVE || true
+          fi
+          scripts/config --file out/.config -e SECURITY_SELINUX_DEVELOP || true
+
+          # Strip Samsung tripwires that commonly break custom kernels (safe no-op if absent)
+          for c in UH RKP RKP_KDP RKP_CFP DEFEX SECURITY_DEFEX TIMA INTEGRITY KNOX_KAP; do
+            scripts/config --file out/.config -d $c || true
+          done
+
+          # Local version branding
+          scripts/config --file out/.config --set-str LOCALVERSION "-SukiSUNova-SUSFS" || true
+          scripts/config --file out/.config -d LOCALVERSION_AUTO || true
+
+          make O=out ARCH=arm64 CC=clang-11 CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            olddefconfig
+
+          echo "=== Verified Config ==="
+          grep -E "CONFIG_KSU=y|TAMPER_SYSCALL_TABLE|CONFIG_KSU_SUSFS=y|ALWAYS_PERMISSIVE|LOCALVERSION" out/.config || true
+
+      - name: Compile Kernel
+        run: |
+          make -j$(nproc) O=out ARCH=arm64 CC=clang-11 CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            CONFIG_SECTION_MISMATCH_WARN_ONLY=y KCFLAGS="-w" 2>&1 | tee build.log
+
+          if [ ! -f "out/arch/arm64/boot/Image" ]; then
+            echo "::error::Image build failed!"
+            exit 1
+          fi
+
+      - name: Fetch matching SukiSU Nova Manager APK
+        run: |
+          mkdir -p staging
+          echo "=== Looking up latest SukiSU Nova release via GitHub API ==="
+          API_JSON=$(curl -sL https://api.github.com/repos/SukiSU-Nova/SukiSU-Nova/releases/latest)
+          echo "$API_JSON" | jq -r '.tag_name, .assets[].name'
+
+          APK_URL=$(echo "$API_JSON" | jq -r '.assets[] | select(.name | test("arm64.*\\.apk$"; "i")) | .browser_download_url' | head -n1)
+
+          if [ -n "$APK_URL" ] && [ "$APK_URL" != "null" ]; then
+            echo "Downloading manager APK: $APK_URL"
+            curl -LSs "$APK_URL" -o "staging/SukiSU_Nova_manager.apk"
+          else
+            echo "::warning::Could not find a matching arm64 manager APK in the latest release. Check https://github.com/SukiSU-Nova/SukiSU-Nova/releases manually."
+          fi
+
+      - name: Package with AnyKernel3
+        run: |
+          BUILD_DATE=$(date "+%Y%m%d-%H%M")
+          mkdir -p staging/anykernel
+          cd staging/anykernel
+
+          echo "Cloning AnyKernel3 template for A31..."
+          git clone --depth=1 https://github.com/Edhic1/AnyKernel3.git -b Samsung_A31 . || {
+            echo "::warning::Could not clone the A31-specific AnyKernel3 template. Falling back to generic AnyKernel3."
+            git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git .
+          }
+          rm -rf .git README.md
+
+          SELINUX_MODE="${{ matrix.selinux_mode }}"
+          SELINUX_CAP=$(echo "$SELINUX_MODE" | awk '{print toupper(substr($0,1,1)) tolower(substr($0,2))}')
+
+          sed -i 's/do.devicecheck=1/do.devicecheck=0/' anykernel.sh || true
+          sed -i "s/kernel.string=.*/kernel.string=SM-A31 SukiSU Nova (${SELINUX_CAP}) + SUSFS/" anykernel.sh || true
+
+          cp -v $GITHUB_WORKSPACE/out/arch/arm64/boot/Image .
+
+          ZIP_NAME="SM-A31-SukiSUNova-SUSFS-${SELINUX_CAP}-${BUILD_DATE}.zip"
+          zip -r9 "$GITHUB_WORKSPACE/staging/$ZIP_NAME" * -x .git
+          echo "zip_name=$ZIP_NAME" >> $GITHUB_OUTPUT
+
+      - name: Upload Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: A31-SukiSUNova-${{ matrix.selinux_mode }}-${{ github.run_number }}
+          path: |
+            staging/*.zip
+            staging/*.apk
+            out/arch/arm64/boot/Image
+            out/.config
+            build.log
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    if: inputs.make_release == true && success()
+    steps:
+      - name: Download All Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all_artifacts
+          merge-multiple: true
+
+      - name: Prepare Release Assets
+        run: |
+          mkdir -p release_assets
+          find all_artifacts -type f \( -name "*.zip" -o -name "*.apk" \) -exec cp -v {} release_assets/ \;
+          cd release_assets
+          sha256sum * > sha256sums.txt || true
+          ls -lh
+
+      - name: Create / Update GitHub Release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: 'Samsung Galaxy A31 — SukiSU Nova + SUSFS'
+          prerelease: false
+          body: |
+            ## Samsung Galaxy A31 (SM-A315F) — SukiSU Nova + SUSFS
+
+            - Kernel: 4.14, built with SukiSU Nova (`builtin` branch)
+            - SUSFS: applied from `simonpunk/susfs4ksu` branch `kernel-4.14`
+            - Flash the `.zip` via TWRP.
+            - Install the included manager APK (if the auto-fetch step found one — otherwise grab it manually from https://github.com/SukiSU-Nova/SukiSU-Nova/releases).
+
+            ⚠️ Belum teruji di perangkat fisik sepenuhnya — selalu backup boot.img stock sebelum flash.
+          files: |
+            release_assets/*.zip
+            release_assets/*.apk
+            release_assets/*.txt
