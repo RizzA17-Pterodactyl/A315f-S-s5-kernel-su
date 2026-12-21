@@ -155,21 +155,19 @@ jobs:
             CONFIG_SECTION_MISMATCH_WARN_ONLY=y KCFLAGS="-w" 2>&1 | tee build.log
           test -f out/arch/arm64/boot/Image
 
-      - name: Show build errors (on failure)
+            - name: Show build errors (on failure)
         if: failure()
         run: |
-          echo "=== All make failure markers (***) in order ==="
-          grep -n '\*\*\*' build.log || echo "No *** markers found at all — unusual, showing tail"
+          echo "=== All make failure markers (***) ==="
+          grep -n '\*\*\*' build.log || true
 
           echo ""
-          echo "=== Context around the LAST (deepest/root-cause) failure marker ==="
-          LAST_LINE=$(grep -n '\*\*\*' build.log | tail -1 | cut -d: -f1)
-          if [ -n "$LAST_LINE" ]; then
-            START=$([ "$LAST_LINE" -gt 60 ] && echo $((LAST_LINE - 60)) || echo 1)
-            sed -n "${START},${LAST_LINE}p" build.log
-          else
-            tail -80 build.log
-          fi
+          echo "=== Compiler diagnostic block for fs/namespace.c ==="
+          grep -n -B5 -A40 "namespace\.c" build.log | head -150 || echo "No namespace.c diagnostic found"
+
+          echo ""
+          echo "=== Any ': error:' compiler lines anywhere in the log ==="
+          grep -n ': error:' build.log | head -30 || echo "No ': error:' lines found"
 
       - name: ccache stats
         run: ccache -s | tee ccache-stats.txt
