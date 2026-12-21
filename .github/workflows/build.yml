@@ -155,6 +155,15 @@ jobs:
             CONFIG_SECTION_MISMATCH_WARN_ONLY=y KCFLAGS="-w" 2>&1 | tee build.log
           test -f out/arch/arm64/boot/Image
 
+      - name: Show build errors (on failure)
+        if: failure()
+        run: |
+          echo "=== First real errors found in build.log ==="
+          grep -n -m5 -E "error:|Error [0-9]+|No such file|not found|undefined reference|fatal error" build.log || echo "No obvious error: lines found, showing tail instead"
+          echo ""
+          echo "=== Last 50 lines of build.log ==="
+          tail -50 build.log
+
       - name: ccache stats
         run: ccache -s | tee ccache-stats.txt
 
