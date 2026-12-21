@@ -53,7 +53,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential bc bison flex libssl-dev libelf-dev lz4 ccache cpio kmod \
-            zip unzip file python3 jq clang-11 gcc-arm-linux-gnueabi libncurses5-dev
+            zip unzip file python3 jq clang-11 \
+            binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi \
+            gcc-arm-linux-gnueabi libncurses5-dev
 
       - name: Cache ccache
         uses: actions/cache@v4
@@ -82,11 +84,9 @@ jobs:
           git -C KernelSU log -1 --oneline
           rm -rf KernelSU/.git
 
-          # symlink driver tree (idempotent)
           rm -rf drivers/kernelsu
           ln -sf ../KernelSU/kernel drivers/kernelsu
 
-          # wire into Kbuild if not already present
           grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
             sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
