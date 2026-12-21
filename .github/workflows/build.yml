@@ -1,4 +1,4 @@
-name: Build A31 kernel - SukiSU Nova
+name: Build A31 kernel - SukiSU Nova builtin-new
 
 on:
   workflow_dispatch:
@@ -28,26 +28,22 @@ jobs:
           sed -i '/physwizz/s/^/#/' Makefile
           mkdir -p tools/build
           ln -sf "$(command -v cpio)" tools/build/cpio
-
-          git clone --depth=1 -b builtin https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
-          rm -rf drivers/kernelsu
-          ln -sf ../KernelSU/kernel drivers/kernelsu
-          grep -q kernelsu drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
-            sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          curl -fLSs --retry 5 --retry-all-errors -o setup.sh \
+            "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh"
+          bash setup.sh builtin-new
+          test -f drivers/kernelsu/Kconfig
 
       - name: Configure
         run: |
           $MK a31_defconfig
           for c in $(grep -E '^CONFIG_(UH|UH_[A-Z0-9_]*|RKP[A-Z0-9_]*|KDP[A-Z0-9_]*|RUSTUH[A-Z0-9_]*|FASTUH[A-Z0-9_]*|SECURITY_DEFEX)=y' out/.config | sed 's/^CONFIG_//; s/=y$//'); do
-            echo "Disable $c"
             scripts/config --file out/.config -d "$c"
           done
-          scripts/config --file out/.config -d KSU_SUSFS -e KSU -e KSU_TAMPER_SYSCALL_TABLE
+          scripts/config --file out/.config -e MODULES -e KPROBES -e EXT4_FS -e KSU
           $MK olddefconfig
-          grep -E 'RKP|KDP|DEFEX|CONFIG_UH|CONFIG_KSU' out/.config || true
+          grep -E 'CONFIG_KSU|KPROBE|EXT4_FS=' out/.config || true
           grep -q '^CONFIG_KSU=y' out/.config
-          grep -q '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y' out/.config
+          grep -q '^CONFIG_KPROBES=y' out/.config
 
       - name: Build
         run: |
@@ -56,7 +52,7 @@ jobs:
 
       - name: Show errors
         if: failure()
-        run: grep -n -E 'error:|undefined reference|\*\*\*' build.log | head -40
+        run: test -f build.log && grep -n -E 'error:|undefined reference|\*\*\*' build.log | head -40
 
       - uses: actions/upload-artifact@v4
         if: always()
