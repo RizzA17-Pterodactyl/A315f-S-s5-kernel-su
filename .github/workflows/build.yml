@@ -155,7 +155,7 @@ jobs:
             CONFIG_SECTION_MISMATCH_WARN_ONLY=y KCFLAGS="-w" 2>&1 | tee build.log
           test -f out/arch/arm64/boot/Image
 
-            - name: Show build errors (on failure)
+      - name: Show build errors (on failure)
         if: failure()
         run: |
           echo "=== All make failure markers (***) ==="
