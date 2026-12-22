@@ -55,6 +55,8 @@ jobs:
           sed -i '/#include <linux\/static_call.h>/d' KernelSU/kernel/kernel_includes.h
           # access_ok di 4.14 butuh 3 argumen
           sed -i 's/!access_ok(u64_to_user_ptr/!ksu_access_ok(u64_to_user_ptr/' KernelSU/kernel/extension/kpm/kpm.c
+          # mtk_vcodec_mem.o tercatat dua kali (duplicate symbol saat link)
+          sed -i 's/ += mtk-vcu\.o mtk_vcodec_mem\.o/ += mtk-vcu.o/' drivers/media/platform/mtk-vcu/Makefile
 
       - name: Build kernel
         run: |
