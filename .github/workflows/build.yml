@@ -27,7 +27,8 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
@@ -48,7 +49,12 @@ jobs:
 
       - name: Patch source
         run: |
+          set -eo pipefail
           sed -i 's/\bp = ENOENT;/p = ERR_PTR(-ENOENT);/g' crypto/tcrypt_procfs.c
+          # static_call.h tidak ada di kernel 4.14
+          sed -i '/#include <linux\/static_call.h>/d' KernelSU/kernel/kernel_includes.h
+          # access_ok di 4.14 butuh 3 argumen
+          sed -i 's/!access_ok(u64_to_user_ptr/!ksu_access_ok(u64_to_user_ptr/' KernelSU/kernel/extension/kpm/kpm.c
 
       - name: Build kernel
         run: |
@@ -74,7 +80,12 @@ jobs:
 
           make -j"$(nproc)" "${ARGS[@]}" KCFLAGS=-w 2>&1 | tee build.log
 
-      - name: Package AnyKernel3
+      - name: Tampilkan error
+        if: failure()
+        run: |
+          grep -nE -B3 -A5 "error:|undefined (symbol|reference)|No rule to make" build.log | head -80 || true
+
+      - name: Package AnyKernel3 ZIP
         run: |
           set -eo pipefail
           test -f out/arch/arm64/boot/Image.gz
@@ -106,8 +117,9 @@ jobs:
           cd AnyKernel3
           zip -r9 "../${{ inputs.kernel_zip_name }}-$(date +%Y%m%d-%H%M).zip" .
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload artifacts
         if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: kernel-build-output
           path: |
