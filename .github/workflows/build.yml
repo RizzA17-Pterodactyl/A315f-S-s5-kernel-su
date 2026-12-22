@@ -18,7 +18,7 @@ on:
       clean_out:
         description: "Clean out directory before build"
         required: true
-        default: "false"
+        default: "true"
 
 env:
   ARCH: arm64
@@ -48,6 +48,18 @@ jobs:
           set -eo pipefail
           curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh" | bash -s builtin
 
+      - name: Patch known source build issues
+        run: |
+          set -eo pipefail
+          TARGET="crypto/tcrypt_procfs.c"
+          if [ -f "$TARGET" ]; then
+            grep -n -C 5 "ENOENT" "$TARGET" || true
+            sed -i 's/\bp = ENOENT;/p = ERR_PTR(-ENOENT);/g' "$TARGET"
+            if ! grep -q "linux/err.h" "$TARGET"; then
+              sed -i '1i #include <linux/err.h>' "$TARGET"
+            fi
+          fi
+
       - name: Setup Clang toolchain
         id: toolchain
         run: |
@@ -75,7 +87,7 @@ jobs:
           fi
           mkdir -p "$OUT_DIR"
 
-          WARN_FIX="-Wno-error -Wno-unused-variable -Wno-unused-but-set-variable -Wno-fortify-source -Wno-undef -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast -Wno-ignored-optimization-argument -Wno-unused-command-line-argument"
+          WARN_FIX="-Wno-error -Wno-unused-variable -Wno-unused-but-set-variable -Wno-fortify-source -Wno-undef -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast -Wno-ignored-optimization-argument -Wno-unused-command-line-argument -Wno-int-conversion"
 
           if [ "${USE_AOSP_CLANG:-0}" = "1" ]; then
             export PATH="$CLANG_DIR/bin:/usr/bin:$PATH"
