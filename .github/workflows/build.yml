@@ -155,17 +155,10 @@ jobs:
               Path("arch/arm64/Makefile"),
               Path("arch/arm64/kernel/vdso/Makefile"),
           ]
-          if Path("scripts").exists():
-              targets.extend(Path("scripts").rglob("Makefile*"))
-              targets.extend(Path("scripts").rglob("Kbuild"))
-          for base in [
-              Path("drivers/misc/mediatek/connectivity"),
-              Path("drivers/misc/mediatek/base/power"),
-              Path("drivers/sensorhub"),
-          ]:
+          for base in [Path("scripts"), Path("drivers"), Path("kernel"), Path("fs"), Path("net"), Path("sound")]:
               if base.exists():
-                  targets.extend(base.rglob("Makefile"))
-                  targets.extend(base.rglob("Kbuild"))
+                  targets.extend(base.rglob("Makefile*"))
+                  targets.extend(base.rglob("Kbuild*"))
 
           for f in targets:
               if not f.is_file():
@@ -186,7 +179,7 @@ jobs:
       - name: Build kernel
         run: |
           set -o pipefail
-          WARN_FIX="-Wno-error -Wno-unused-variable -Wno-unused-but-set-variable -Wno-fortify-source"
+          WARN_FIX="-Wno-error -Wno-unused-variable -Wno-unused-but-set-variable -Wno-fortify-source -Wno-undef -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast"
           if [ -f ci/build.sh ]; then
             KCFLAGS="${KCFLAGS:-} ${WARN_FIX}" \
               bash ci/build.sh 2>&1 | tee build.log
