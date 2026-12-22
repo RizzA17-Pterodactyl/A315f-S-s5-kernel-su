@@ -59,14 +59,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential bc bison flex libssl-dev libelf-dev lz4 ccache \
             device-tree-compiler python3 zip unzip cpio rsync curl git zlib1g-dev \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu zstd jq
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu zstd xz-utils jq
 
       - name: Cache toolchain
         id: toolchain-cache
         uses: actions/cache@v4
         with:
           path: toolchain
-          key: toolchain-a31-zyc16-${{ hashFiles('ci/fetch_toolchain.sh') }}
+          key: toolchain-a31-v2-${{ hashFiles('ci/fetch_toolchain.sh') }}
 
       - name: Fetch toolchain
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
@@ -78,31 +78,51 @@ jobs:
             rm -rf toolchain
             mkdir -p toolchain/clang
             URL="$TOOLCHAIN_URL"
-            if ! curl -fsSL --retry 3 --retry-delay 5 "$URL" -o /tmp/tc.archive; then
-              echo "URL default gagal, mengambil rilis terbaru ZyCromerZ/Clang dari GitHub API..."
-              URL="$(curl -fsSL https://api.github.com/repos/ZyCromerZ/Clang/releases/latest | jq -r '.assets[] | select(.name | test("Clang-.*\\.tar\\.gz$")) | .browser_download_url' | head -n1)"
-              test -n "$URL"
-              curl -fsSL --retry 3 --retry-delay 5 "$URL" -o /tmp/tc.archive
+            DOWNLOADED=0
+
+            if [ -n "$URL" ] && curl -fsSL --retry 2 --retry-delay 3 "$URL" -o /tmp/tc.archive; then
+              DOWNLOADED=1
+            else
+              echo "URL default gagal (404/network), mencari rilis ZyCromerZ/Clang via GitHub API..."
+              API_URL="$(curl -fsSL ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} https://api.github.com/repos/ZyCromerZ/Clang/releases/latest || true)"
+              URL="$(printf '%s' "$API_URL" | jq -r '.assets[]? | select(.name | test("\\.(tar\\.(gz|xz|zst)|tgz)$")) | .browser_download_url' | head -n1 || true)"
+              if [ -n "$URL" ] && curl -fsSL --retry 2 --retry-delay 3 "$URL" -o /tmp/tc.archive; then
+                DOWNLOADED=1
+              fi
             fi
-            case "$URL" in
-              *.tar.zst) tar --use-compress-program=unzstd -xf /tmp/tc.archive -C toolchain/clang ;;
-              *.tar.xz)  tar -xJf /tmp/tc.archive -C toolchain/clang ;;
-              *)         tar -xzf /tmp/tc.archive -C toolchain/clang ;;
-            esac
-            rm -f /tmp/tc.archive
+
+            if [ "$DOWNLOADED" -eq 1 ]; then
+              echo "Mengekstrak archive: $URL"
+              case "$URL" in
+                *.tar.zst) tar --use-compress-program=unzstd -xf /tmp/tc.archive -C toolchain/clang ;;
+                *.tar.xz)  tar -xJf /tmp/tc.archive -C toolchain/clang ;;
+                *)         tar -xzf /tmp/tc.archive -C toolchain/clang ;;
+              esac
+              rm -f /tmp/tc.archive
+            else
+              echo "Archive release tidak tersedia, fallback ke shallow clone AOSP clang-r416183b..."
+              rm -rf toolchain/clang
+              git clone --depth=1 -b master https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/clang-r416183b toolchain/clang
+            fi
           fi
 
-          CLANG_BIN="$(find toolchain -maxdepth 4 -type f -name clang -executable | head -n1 | xargs dirname || true)"
-          test -n "$CLANG_BIN"
-          echo "TOOLCHAIN_BIN=$GITHUB_WORKSPACE/$CLANG_BIN" >> "$GITHUB_ENV"
+          CLANG_EXE="$(find toolchain -maxdepth 5 -type f -name clang -executable | head -n1 || true)"
+          if [ -z "$CLANG_EXE" ]; then
+            echo "ERROR: Binary clang tidak ditemukan di toolchain/"
+            ls -la toolchain || true
+            exit 1
+          fi
+          CLANG_BIN="$(cd "$(dirname "$CLANG_EXE")" && pwd)"
+          echo "TOOLCHAIN_BIN=$CLANG_BIN" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_BIN=$CLANG_BIN"
 
       - name: Cache ccache
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-a31-zyc16-${{ github.sha }}
+          key: ccache-a31-v2-${{ github.sha }}
           restore-keys: |
-            ccache-a31-zyc16-
+            ccache-a31-v2-
 
       - name: Patch known MT6768 Clang errors
         run: |
@@ -161,7 +181,8 @@ jobs:
 
             CLANG_DIR="${TOOLCHAIN_BIN:-}"
             if [ -z "$CLANG_DIR" ] || [ ! -x "$CLANG_DIR/clang" ]; then
-              CLANG_DIR="$GITHUB_WORKSPACE/$(find toolchain -maxdepth 4 -type f -name clang -executable | head -n1 | xargs dirname || true)"
+              CLANG_EXE="$(find toolchain -maxdepth 5 -type f -name clang -executable | head -n1 || true)"
+              [ -n "$CLANG_EXE" ] && CLANG_DIR="$(cd "$(dirname "$CLANG_EXE")" && pwd)"
             fi
             test -x "$CLANG_DIR/clang"
             export PATH="$CLANG_DIR:/usr/bin:$PATH"
