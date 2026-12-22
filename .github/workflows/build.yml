@@ -99,7 +99,8 @@ jobs:
         run: |
           set -o pipefail
           if [ -f ci/build.sh ]; then
-            bash ci/build.sh 2>&1 | tee build.log
+            KCFLAGS="${KCFLAGS:-} -Wno-error=unused-but-set-variable -Wno-unused-but-set-variable" \
+              bash ci/build.sh 2>&1 | tee build.log
           else
             echo "ci/build.sh tidak ditemukan, memakai build fallback A315F..."
             mkdir -p out dist
@@ -126,6 +127,7 @@ jobs:
               CLANG_TRIPLE=aarch64-linux-gnu-
               CROSS_COMPILE=aarch64-linux-gnu-
               CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+              KCFLAGS="-Wno-error=unused-but-set-variable -Wno-unused-but-set-variable"
             )
 
             make "${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee build.log
