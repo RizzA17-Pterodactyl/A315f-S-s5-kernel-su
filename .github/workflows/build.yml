@@ -15,151 +15,81 @@ on:
         description: "Output ZIP name (without .zip)"
         required: true
         default: "SukiSU-Nova-A31"
-      clean_out:
-        description: "Clean out directory before build"
-        required: true
-        default: "true"
 
 env:
   ARCH: arm64
   SUBARCH: arm64
+  ANDROID_MAJOR_VERSION: r
   KBUILD_BUILD_USER: builder
   KBUILD_BUILD_HOST: github-actions
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
-      - name: Checkout kernel source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - name: Install build dependencies
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            bc bison build-essential ccache curl flex git libssl-dev \
-            libelf-dev lz4 openssl python3 zip zstd \
-            clang lld llvm gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          sudo apt-get install -y bc bison flex build-essential libssl-dev \
+            libelf-dev lz4 zip python3 python-is-python3 \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
 
-      - name: Setup SukiSU-Nova
+      - name: Setup SukiSU-Nova (builtin)
         run: |
           set -eo pipefail
-          curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh" | bash -s builtin
+          curl -fLSs https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/builtin/kernel/setup.sh | bash -s builtin
+          test -f drivers/kernelsu/Kconfig
+          git -C KernelSU log -1 --oneline
 
-      - name: Patch known source build issues
+      - name: Patch source
         run: |
-          set -eo pipefail
-          TARGET="crypto/tcrypt_procfs.c"
-          if [ -f "$TARGET" ]; then
-            grep -n -C 5 "ENOENT" "$TARGET" || true
-            sed -i 's/\bp = ENOENT;/p = ERR_PTR(-ENOENT);/g' "$TARGET"
-            if ! grep -q "linux/err.h" "$TARGET"; then
-              sed -i '1i #include <linux/err.h>' "$TARGET"
-            fi
-          fi
-
-      - name: Setup Clang toolchain
-        id: toolchain
-        run: |
-          set -eo pipefail
-          mkdir -p "$HOME/tc"
-          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/master/clang-r416183b.tar.gz"
-          if curl -fL --retry 3 --connect-timeout 15 "$CLANG_URL" -o "$HOME/tc/clang.tar.gz"; then
-            mkdir -p "$HOME/tc/clang-r416183b"
-            tar -xzf "$HOME/tc/clang.tar.gz" -C "$HOME/tc/clang-r416183b"
-            echo "CLANG_DIR=$HOME/tc/clang-r416183b" >> "$GITHUB_ENV"
-            echo "USE_AOSP_CLANG=1" >> "$GITHUB_ENV"
-          else
-            echo "AOSP Clang download failed, falling back to Ubuntu Clang."
-            echo "USE_AOSP_CLANG=0" >> "$GITHUB_ENV"
-          fi
+          sed -i 's/\bp = ENOENT;/p = ERR_PTR(-ENOENT);/g' crypto/tcrypt_procfs.c
 
       - name: Build kernel
         run: |
           set -eo pipefail
-          OUT_DIR="out"
-          DEFCONFIG="${{ inputs.defconfig }}"
+          export PATH="$PWD/toolchain/clang/host/linux-x86/clang-r383902/bin:$PATH"
+          ARGS=(O=out CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm
+                OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip
+                CLANG_TRIPLE=aarch64-linux-gnu-
+                CROSS_COMPILE=aarch64-linux-gnu-
+                CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+                CONFIG_SECTION_MISMATCH_WARN_ONLY=y)
 
-          if [ "${{ inputs.clean_out }}" = "true" ]; then
-            rm -rf "$OUT_DIR"
-          fi
-          mkdir -p "$OUT_DIR"
+          make "${ARGS[@]}" "${{ inputs.defconfig }}"
 
-          WARN_FIX="-Wno-error -Wno-unused-variable -Wno-unused-but-set-variable -Wno-fortify-source -Wno-undef -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast -Wno-ignored-optimization-argument -Wno-unused-command-line-argument -Wno-int-conversion"
+          # Matikan proteksi Samsung yang bentrok dengan root
+          for o in UH UH_RKP RUSTUH_RKP RUSTUH_KDP RUSTUH_KDP_CRED RUSTUH_KDP_NS \
+                   SECURITY_DEFEX PROCA FIVE KSU_SUSFS KPM; do
+            scripts/config --file out/.config -d "$o"
+          done
+          scripts/config --file out/.config -e KSU
+          make "${ARGS[@]}" olddefconfig
+          grep -q '^CONFIG_KSU=y' out/.config
 
-          if [ "${USE_AOSP_CLANG:-0}" = "1" ]; then
-            export PATH="$CLANG_DIR/bin:/usr/bin:$PATH"
-            TOOLCHAIN_ARGS=(
-              CC=clang
-              LD=ld.lld
-              AR=llvm-ar
-              NM=llvm-nm
-              OBJCOPY=llvm-objcopy
-              OBJDUMP=llvm-objdump
-              STRIP=llvm-strip
-              CROSS_COMPILE=aarch64-linux-gnu-
-              CLANG_TRIPLE=aarch64-linux-gnu-
-            )
-          else
-            TOOLCHAIN_ARGS=(
-              CC=clang
-              LD=ld.lld
-              CROSS_COMPILE=aarch64-linux-gnu-
-              CLANG_TRIPLE=aarch64-linux-gnu-
-            )
-          fi
+          make -j"$(nproc)" "${ARGS[@]}" KCFLAGS=-w 2>&1 | tee build.log
 
-          make -j"$(nproc)" O="$OUT_DIR" "${TOOLCHAIN_ARGS[@]}" "$DEFCONFIG"
-
-          make -j"$(nproc)" O="$OUT_DIR" "${TOOLCHAIN_ARGS[@]}" \
-            KCFLAGS="${WARN_FIX}" \
-            2>&1 | tee "$GITHUB_WORKSPACE/build.log"
-
-      - name: Debug & verify kernel image
-        if: always()
-        run: |
-          ls -la out/arch/arm64/boot/ || true
-          ls -la out/arch/arm64/boot/dts/ 2>/dev/null || true
-
-      - name: Package AnyKernel3 ZIP
+      - name: Package AnyKernel3
         run: |
           set -eo pipefail
-          BOOT_DIR="out/arch/arm64/boot"
-          IMAGE_PATH=""
-
-          for img in Image.lz4 Image.gz-dtb Image.gz Image; do
-            if [ -f "$BOOT_DIR/$img" ]; then
-              IMAGE_PATH="$BOOT_DIR/$img"
-              break
-            fi
-          done
-
-          if [ -z "$IMAGE_PATH" ]; then
-            echo "ERROR: No kernel image found in $BOOT_DIR"
-            exit 1
-          fi
-
-          rm -rf AnyKernel3
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          test -f out/arch/arm64/boot/Image.gz
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git
           rm -rf AnyKernel3/.git AnyKernel3/.github
+          cp out/arch/arm64/boot/Image.gz AnyKernel3/
 
-          cp "$IMAGE_PATH" AnyKernel3/
-          [ -f "$BOOT_DIR/dtb.img" ] && cp "$BOOT_DIR/dtb.img" AnyKernel3/
-          [ -f "$BOOT_DIR/dtbo.img" ] && cp "$BOOT_DIR/dtbo.img" AnyKernel3/
-
-          cat <<EOF > AnyKernel3/anykernel.sh
+          cat > AnyKernel3/anykernel.sh <<'EOF'
           properties() { '
           kernel.string=${{ inputs.device_name }} Kernel
-          do.devicecheck=0
+          do.devicecheck=1
           do.modules=0
-          do.systemless=1
           do.cleanup=1
           do.cleanuponabort=0
           device.name1=a31
-          supported.versions=
-          supported.patchlevels=
           '; }
 
           BLOCK=/dev/block/by-name/boot;
@@ -169,17 +99,15 @@ jobs:
 
           . tools/ak3-core.sh;
 
-          dump_boot;
-          write_boot;
+          split_boot;
+          flash_boot;
           EOF
 
-          ZIP_NAME="${{ inputs.kernel_zip_name }}-$(date +%Y%m%d-%H%M).zip"
-          (cd AnyKernel3 && zip -r9 "../$ZIP_NAME" .)
-          mv "$ZIP_NAME" "$GITHUB_WORKSPACE/"
+          cd AnyKernel3
+          zip -r9 "../${{ inputs.kernel_zip_name }}-$(date +%Y%m%d-%H%M).zip" .
 
-      - name: Upload artifacts
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
           name: kernel-build-output
           path: |
