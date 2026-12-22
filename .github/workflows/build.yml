@@ -15,10 +15,6 @@ on:
         description: "Output ZIP name (without .zip)"
         required: true
         default: "SukiSU-Nova-A31"
-      susfs:
-        description: "Sertakan SuSFS"
-        type: boolean
-        default: true
 
 env:
   ARCH: arm64
@@ -47,7 +43,7 @@ jobs:
       - name: Setup SukiSU-Nova (builtin)
         run: |
           set -eo pipefail
-          curl -fLSs https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/builtin/kernel/setup.sh | bash -s builtin
+          curl -fLSs https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/builtin/kernel/setup.sh | bash -s 4bec532dd447e2852aa8932afa768255350c103a
           test -f drivers/kernelsu/Kconfig
           git -C KernelSU log -1 --oneline
 
@@ -61,11 +57,12 @@ jobs:
           sed -i 's/!access_ok(u64_to_user_ptr/!ksu_access_ok(u64_to_user_ptr/' KernelSU/kernel/extension/kpm/kpm.c
           # kvcalloc belum ada di kernel 4.14
           sed -i 's/kvcalloc(cmd\.count, sizeof(\*\([a-z]*\)), GFP_KERNEL)/kvmalloc_array(cmd.count, sizeof(*\1), GFP_KERNEL | __GFP_ZERO)/' KernelSU/kernel/supercall/dispatch.c
+          # samakan nomor versi kernel dengan manager (manager minimal 32513)
+          sed -i 's/^VERSION_OFFSET  := 4001/VERSION_OFFSET  := -996/' KernelSU/kernel/Makefile
           # mtk_vcodec_mem.o tercatat dua kali (duplicate symbol saat link)
           sed -i 's/ += mtk-vcu\.o mtk_vcodec_mem\.o/ += mtk-vcu.o/' drivers/media/platform/mtk-vcu/Makefile
 
       - name: Patch SuSFS v2 (kernel 4.14)
-        if: ${{ inputs.susfs }}
         run: |
           set -eo pipefail
           curl -fLSs https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b/Patches/Patch/susfs_patch_to_4.14.patch -o /tmp/susfs.patch
@@ -98,6 +95,20 @@ jobs:
           edit(p, r'#ifdef CONFIG_KSU_SUSFS_SUS_MAP\nskip_sus_map_walk:\n#endif[^\n]*\n', '')
           PY
 
+      - name: Pasang hook SukiSU ke kernel
+        run: |
+          set -eo pipefail
+          curl -fLSs https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b/Patches/susfs_inline_hook_patches.sh -o /tmp/hooks.sh
+          bash /tmp/hooks.sh
+          # Skrip tidak berhenti saat gagal, jadi cek satu per satu
+          grep -q ksu_handle_execveat fs/exec.c
+          grep -q ksu_handle_faccessat fs/open.c
+          grep -q ksu_handle_stat fs/stat.c
+          grep -q ksu_handle_sys_read fs/read_write.c
+          grep -q ksu_handle_sys_reboot kernel/reboot.c
+          grep -q ksu_handle_setresuid kernel/sys.c
+          grep -q ksu_handle_input_handle_event drivers/input/input.c
+
       - name: Build kernel
         run: |
           set -eo pipefail
@@ -117,13 +128,10 @@ jobs:
             scripts/config --file out/.config -d "$o"
           done
           scripts/config --file out/.config -e KSU
-          if [ "${{ inputs.susfs }}" = "true" ]; then
-            scripts/config --file out/.config -e KSU_SUSFS
-          else
-            scripts/config --file out/.config -d KSU_SUSFS
-          fi
+          scripts/config --file out/.config -e KSU_SUSFS
           make "${ARGS[@]}" olddefconfig
           grep -q '^CONFIG_KSU=y' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y' out/.config
 
           make -j"$(nproc)" "${ARGS[@]}" KCFLAGS=-w 2>&1 | tee build.log
 
