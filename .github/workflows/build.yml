@@ -15,6 +15,10 @@ on:
         description: "Output ZIP name (without .zip)"
         required: true
         default: "SukiSU-Nova-A31"
+      susfs:
+        description: "Sertakan SuSFS"
+        type: boolean
+        default: true
 
 env:
   ARCH: arm64
@@ -55,8 +59,44 @@ jobs:
           sed -i '/#include <linux\/static_call.h>/d' KernelSU/kernel/kernel_includes.h
           # access_ok di 4.14 butuh 3 argumen
           sed -i 's/!access_ok(u64_to_user_ptr/!ksu_access_ok(u64_to_user_ptr/' KernelSU/kernel/extension/kpm/kpm.c
+          # kvcalloc belum ada di kernel 4.14
+          sed -i 's/kvcalloc(cmd\.count, sizeof(\*\([a-z]*\)), GFP_KERNEL)/kvmalloc_array(cmd.count, sizeof(*\1), GFP_KERNEL | __GFP_ZERO)/' KernelSU/kernel/supercall/dispatch.c
           # mtk_vcodec_mem.o tercatat dua kali (duplicate symbol saat link)
           sed -i 's/ += mtk-vcu\.o mtk_vcodec_mem\.o/ += mtk-vcu.o/' drivers/media/platform/mtk-vcu/Makefile
+
+      - name: Patch SuSFS v2 (kernel 4.14)
+        if: ${{ inputs.susfs }}
+        run: |
+          set -eo pipefail
+          curl -fLSs https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b/Patches/Patch/susfs_patch_to_4.14.patch -o /tmp/susfs.patch
+          # Satu potongan di fs/namespace.c memang ditolak, diperbaiki di bawah
+          patch -p1 -F3 < /tmp/susfs.patch || true
+          test "$(find . -name '*.rej' -not -path './toolchain/*')" = "./fs/namespace.c.rej"
+          python3 - <<'PY'
+          import re
+
+          def edit(path, pattern, repl, flags=0):
+              s = open(path).read()
+              s, n = re.subn(pattern, repl, s, count=1, flags=flags)
+              assert n == 1, "patch tidak cocok: " + path + " -> " + pattern
+              open(path, "w").write(s)
+
+          p = "fs/namespace.c"
+          edit(p, r'#include <linux/sched/task.h>\n',
+               '#include <linux/sched/task.h>\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif\n')
+          edit(p, r'#include "internal.h"\n',
+               '#include "internal.h"\n\n#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n'
+               'extern bool susfs_is_current_ksu_domain(void);\n'
+               'extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;\n'
+               '#define CL_COPY_MNT_NS BIT(25)\n#endif\n')
+
+          edit("fs/notify/fdinfo.c", r'(?m)^orig_flow:$', 'orig_flow: ;')
+
+          p = "fs/proc/task_mmu.c"
+          edit(p, r'(SUSFS_IS_INODE_SUS_MAP\(file_inode\(vma->vm_file\)\)\) \{\n)\t\tif \(!rollup_mode\).*?goto skip_sus_map_walk;\n',
+               r'\1\t\treturn;\n', re.S)
+          edit(p, r'#ifdef CONFIG_KSU_SUSFS_SUS_MAP\nskip_sus_map_walk:\n#endif[^\n]*\n', '')
+          PY
 
       - name: Build kernel
         run: |
@@ -73,10 +113,15 @@ jobs:
 
           # Matikan proteksi Samsung yang bentrok dengan root
           for o in UH UH_RKP RUSTUH_RKP RUSTUH_KDP RUSTUH_KDP_CRED RUSTUH_KDP_NS \
-                   SECURITY_DEFEX PROCA FIVE KSU_SUSFS KPM; do
+                   SECURITY_DEFEX PROCA FIVE KPM; do
             scripts/config --file out/.config -d "$o"
           done
           scripts/config --file out/.config -e KSU
+          if [ "${{ inputs.susfs }}" = "true" ]; then
+            scripts/config --file out/.config -e KSU_SUSFS
+          else
+            scripts/config --file out/.config -d KSU_SUSFS
+          fi
           make "${ARGS[@]}" olddefconfig
           grep -q '^CONFIG_KSU=y' out/.config
 
