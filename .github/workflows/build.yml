@@ -129,7 +129,11 @@ jobs:
             )
 
             make "${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee build.log
-            make "${MAKE_ARGS[@]}" Image.gz 2>&1 | tee -a build.log
+            if ! make "${MAKE_ARGS[@]}" Image.gz 2>&1 | tee -a build.log; then
+              echo "=== RINGKASAN ERROR KOMPILASI ==="
+              grep -n -C 3 "error:" build.log | tail -n 60 || true
+              exit 1
+            fi
           fi
 
       - name: Verify warning-free build log
@@ -141,6 +145,7 @@ jobs:
           fi
 
       - name: ccache stats
+        if: always()
         run: ccache -s | tee ccache-stats.txt
 
       - name: Package AnyKernel3 + PathMask
@@ -228,6 +233,7 @@ jobs:
           retention-days: 30
 
       - name: Upload verification logs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: A315F-verify-logs-${{ github.run_number }}
