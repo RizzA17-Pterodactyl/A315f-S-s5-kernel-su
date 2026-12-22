@@ -59,6 +59,7 @@ jobs:
           sed -i 's/kvcalloc(cmd\.count, sizeof(\*\([a-z]*\)), GFP_KERNEL)/kvmalloc_array(cmd.count, sizeof(*\1), GFP_KERNEL | __GFP_ZERO)/' KernelSU/kernel/supercall/dispatch.c
           # samakan nomor versi kernel dengan manager (manager minimal 32513)
           sed -i 's/^VERSION_OFFSET  := 4001/VERSION_OFFSET  := -996/' KernelSU/kernel/Makefile
+          grep -q '^VERSION_OFFSET  := -996' KernelSU/kernel/Makefile
           # mtk_vcodec_mem.o tercatat dua kali (duplicate symbol saat link)
           sed -i 's/ += mtk-vcu\.o mtk_vcodec_mem\.o/ += mtk-vcu.o/' drivers/media/platform/mtk-vcu/Makefile
 
@@ -112,6 +113,49 @@ jobs:
           grep -q ksu_handle_setresuid kernel/sys.c
           grep -q ksu_handle_input_handle_event drivers/input/input.c
 
+      - name: Samakan tipe variabel KSU/SUSFS
+        run: |
+          set -eo pipefail
+          python3 - <<'PY'
+          import os, re, sys
+
+          files = {}
+          for root in ("fs", "kernel", "drivers/input", "drivers/tty", "security", "include", "KernelSU/kernel"):
+              for d, _, names in os.walk(root):
+                  for n in names:
+                      if n.endswith((".c", ".h")):
+                          p = os.path.join(d, n)
+                          files[p] = open(p, errors="replace").read()
+
+          decl = re.compile(r'\bextern\s+(struct\s+static_key_(?:true|false)|int|u32|unsigned\s+int)\s+((?:ksu|susfs)_\w+)\s*(?:__\w+\s*)*;')
+          names = sorted({m.group(2) for s in files.values() for m in decl.finditer(s)})
+          bad = []
+          for name in names:
+              bool_def = re.compile(r'(?m)^(?:bool|_Bool)\s+(?:__\w+\s+)*%s\b\s*(?:__\w+\s*)*(?:=[^;]*)?;' % name)
+              key_def = re.compile(r'(?m)^(?:DEFINE_STATIC_KEY_(?:TRUE|FALSE)(?:_RO)?\(\s*%s\s*\)|struct\s+static_key_(?:true|false)\s+%s\b)' % (name, name))
+              bools = [p for p, s in files.items() if bool_def.search(s)]
+              keys = [p for p, s in files.items() if key_def.search(s)]
+              print(name, "| bool di:", bools, "| static key di:", keys)
+              if not bools:
+                  continue
+              if keys:
+                  bad.append(name + ": ada dua definisi (bool dan static key), cek manual")
+                  continue
+              for p, s in files.items():
+                  new = re.sub(r'\bextern\s+(?:struct\s+static_key_(?:true|false)|int|u32|unsigned\s+int)\s+%s\b' % name,
+                               'extern bool ' + name, s)
+                  new = re.sub(r'static_branch_(likely|unlikely)\(\s*&\s*%s\s*\)' % name, r'\1(%s)' % name, new)
+                  new = re.sub(r'static_key_enabled\(\s*&\s*%s\s*\)' % name, name, new)
+                  if new != s:
+                      if re.search(r'static_(?:branch|key)_\w+\(\s*&\s*%s\b' % name, new):
+                          bad.append(name + ": masih dipakai sebagai static key di " + p)
+                      open(p, "w").write(new)
+                      files[p] = new
+                      print("  diperbaiki:", p)
+          if bad:
+              sys.exit("\n".join(bad))
+          PY
+
       - name: Build kernel
         run: |
           set -eo pipefail
@@ -135,6 +179,9 @@ jobs:
           make "${ARGS[@]}" olddefconfig
           grep -q '^CONFIG_KSU=y' out/.config
           grep -q '^CONFIG_KSU_SUSFS=y' out/.config
+          if grep -E '^CONFIG_(UH|UH_RKP|SECURITY_DEFEX|PROCA|FIVE)=y' out/.config; then
+            echo "Proteksi Samsung aktif lagi"; exit 1
+          fi
 
           make -j"$(nproc)" "${ARGS[@]}" KCFLAGS=-w 2>&1 | tee build.log
 
@@ -151,7 +198,7 @@ jobs:
           rm -rf AnyKernel3/.git AnyKernel3/.github
           cp out/arch/arm64/boot/Image.gz AnyKernel3/
 
-          cat > AnyKernel3/anykernel.sh <<'EOF'
+          cat > AnyKernel3/anykernel.sh <<'EOS'
           properties() { '
           kernel.string=${{ inputs.device_name }} Kernel
           do.devicecheck=1
@@ -170,7 +217,7 @@ jobs:
 
           split_boot;
           flash_boot;
-          EOF
+          EOS
 
           cd AnyKernel3
           zip -r9 "../${{ inputs.kernel_zip_name }}-$(date +%Y%m%d-%H%M).zip" .
