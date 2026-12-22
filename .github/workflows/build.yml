@@ -58,42 +58,53 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential bc bison flex libssl-dev libelf-dev lz4 ccache \
-            device-tree-compiler python3 zip unzip cpio rsync curl git zlib1g-dev
+            device-tree-compiler python3 zip unzip cpio rsync curl git zlib1g-dev \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
 
       - name: Cache toolchain
         id: toolchain-cache
         uses: actions/cache@v4
         with:
           path: toolchain
-          key: toolchain-${{ hashFiles('ci/fetch_toolchain.sh') }}-${{ github.repository_owner }}
+          key: toolchain-a31-r416183b-${{ hashFiles('ci/fetch_toolchain.sh') }}-${{ github.repository_owner }}
 
       - name: Fetch toolchain
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
         run: |
+          set -e
           if [ -f ci/fetch_toolchain.sh ]; then
             bash ci/fetch_toolchain.sh
           else
-            echo "ci/fetch_toolchain.sh tidak ditemukan, memakai fallback toolchain..."
-            mkdir -p toolchain
-            if git clone --depth=1 -b master https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/clang-r416183b toolchain/clang; then
-              echo "TOOLCHAIN_BIN=$GITHUB_WORKSPACE/toolchain/clang/bin" >> "$GITHUB_ENV"
-              echo "TOOLCHAIN_READY=aosp" >> "$GITHUB_ENV"
-            else
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends \
-                clang lld llvm gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
-              echo "TOOLCHAIN_BIN=/usr/bin" >> "$GITHUB_ENV"
-              echo "TOOLCHAIN_READY=ubuntu" >> "$GITHUB_ENV"
+            echo "Mengunduh AOSP clang-r416183b (wajib untuk arm64 kernel 4.14)..."
+            rm -rf toolchain
+            mkdir -p toolchain/clang
+            TAR_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/master/clang-r416183b.tar.gz"
+            OK=0
+            for i in 1 2 3; do
+              echo "Percobaan download ke-$i..."
+              if curl -fsSL --retry 3 --retry-delay 5 "$TAR_URL" -o /tmp/clang.tar.gz && tar -xzf /tmp/clang.tar.gz -C toolchain/clang; then
+                OK=1
+                break
+              fi
+              rm -rf toolchain/clang/* /tmp/clang.tar.gz
+            done
+            if [ "$OK" -ne 1 ]; then
+              echo "Download archive gagal, mencoba shallow git clone..."
+              git clone --depth=1 -b master https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/clang-r416183b toolchain/clang
             fi
+            rm -f /tmp/clang.tar.gz
+            test -x toolchain/clang/bin/clang
+            echo "TOOLCHAIN_BIN=$GITHUB_WORKSPACE/toolchain/clang/bin" >> "$GITHUB_ENV"
+            echo "TOOLCHAIN_READY=aosp" >> "$GITHUB_ENV"
           fi
 
       - name: Cache ccache
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-a31-fix2-${{ hashFiles('ci/fetch_toolchain.sh') }}-${{ github.sha }}
+          key: ccache-a31-fix3-${{ hashFiles('ci/fetch_toolchain.sh') }}-${{ github.sha }}
           restore-keys: |
-            ccache-a31-fix2-${{ hashFiles('ci/fetch_toolchain.sh') }}-
+            ccache-a31-fix3-${{ hashFiles('ci/fetch_toolchain.sh') }}-
 
       - name: Patch known MT6768 Clang errors
         run: |
@@ -121,7 +132,6 @@ jobs:
           PY
           fi
 
-          # Netralkan -Werror yang dipaksa di Makefile & sub-makefile MT6768/connectivity
           python3 - <<'PY'
           from pathlib import Path
 
@@ -139,8 +149,7 @@ jobs:
           for f in targets:
               txt = f.read_text(errors="replace")
               if "-Werror" in txt:
-                  new_txt = txt.replace("-Werror", "")
-                  f.write_text(new_txt)
+                  f.write_text(txt.replace("-Werror", ""))
                   patched += 1
           print(f"Patched -Werror on {patched} build files")
           PY
@@ -160,7 +169,14 @@ jobs:
             mkdir -p out dist
             KSU_VER="${KSU_VERSION_OVERRIDE:-$(cat ci/manager-version.txt 2>/dev/null || git rev-list --count HEAD)}"
             export KSU_VER
-            export PATH="${TOOLCHAIN_BIN:-$GITHUB_WORKSPACE/toolchain/clang/bin}:/usr/bin:$PATH"
+
+            CLANG_DIR="$GITHUB_WORKSPACE/toolchain/clang/bin"
+            if [ ! -x "$CLANG_DIR/clang" ]; then
+              echo "ERROR: AOSP toolchain tidak ditemukan di $CLANG_DIR"
+              exit 1
+            fi
+            export PATH="$CLANG_DIR:/usr/bin:$PATH"
+
             DEFCONFIG="a31_defconfig"
             [ -f "arch/arm64/configs/$DEFCONFIG" ] || DEFCONFIG="$(ls arch/arm64/configs/*a31* 2>/dev/null | head -n1 | xargs basename)"
             echo "Menggunakan defconfig: $DEFCONFIG"
@@ -180,7 +196,6 @@ jobs:
               STRIP=llvm-strip
               CLANG_TRIPLE=aarch64-linux-gnu-
               CROSS_COMPILE=aarch64-linux-gnu-
-              CROSS_COMPILE_ARM32=arm-linux-gnueabi-
               KCFLAGS="${WARN_FIX}"
               KBUILD_CFLAGS="${WARN_FIX}"
             )
