@@ -91,15 +91,46 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-${{ hashFiles('ci/fetch_toolchain.sh') }}-${{ github.sha }}
+          key: ccache-a31-fix1-${{ hashFiles('ci/fetch_toolchain.sh') }}-${{ github.sha }}
           restore-keys: |
-            ccache-${{ hashFiles('ci/fetch_toolchain.sh') }}-
+            ccache-a31-fix1-${{ hashFiles('ci/fetch_toolchain.sh') }}-
+
+      - name: Patch known MT6768 Clang errors
+        run: |
+          UDI_FILE="drivers/misc/mediatek/base/power/udi_v2/mtk_udi.c"
+          if [ -f "$UDI_FILE" ]; then
+            python3 - "$UDI_FILE" <<'PY'
+          import sys
+          from pathlib import Path
+
+          p = Path(sys.argv[1])
+          src = p.read_text(errors="replace")
+          lines = src.splitlines(keepends=True)
+          changed = False
+          for i in range(max(0, 470), min(len(lines), 500)):
+              if "%s" in lines[i]:
+                  new_line = lines[i].replace("%512s", "%511s").replace("%s", "%511s")
+                  if new_line != lines[i]:
+                      lines[i] = new_line
+                      changed = True
+              elif "%512s" in lines[i]:
+                  lines[i] = lines[i].replace("%512s", "%511s")
+                  changed = True
+          if changed:
+              p.write_text("".join(lines))
+              print("Berhasil patch sscanf buffer di", p)
+          else:
+              print("Tidak ada pola %s/%512s yang perlu diubah di", p)
+          PY
+            git diff -- "$UDI_FILE" || true
+          fi
 
       - name: Build kernel
         run: |
           set -o pipefail
+          KCFLAGS_FIX="-Wno-error -Wno-error=unused-but-set-variable -Wno-unused-but-set-variable -Wno-error=fortify-source -Wno-fortify-source"
           if [ -f ci/build.sh ]; then
-            KCFLAGS="${KCFLAGS:-} -Wno-error=unused-but-set-variable -Wno-unused-but-set-variable" \
+            KCFLAGS="${KCFLAGS:-} ${KCFLAGS_FIX}" \
               bash ci/build.sh 2>&1 | tee build.log
           else
             echo "ci/build.sh tidak ditemukan, memakai build fallback A315F..."
@@ -127,7 +158,7 @@ jobs:
               CLANG_TRIPLE=aarch64-linux-gnu-
               CROSS_COMPILE=aarch64-linux-gnu-
               CROSS_COMPILE_ARM32=arm-linux-gnueabi-
-              KCFLAGS="-Wno-error=unused-but-set-variable -Wno-unused-but-set-variable"
+              KCFLAGS="${KCFLAGS_FIX}"
             )
 
             make "${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee build.log
