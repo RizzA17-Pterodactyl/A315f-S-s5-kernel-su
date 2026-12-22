@@ -66,7 +66,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: toolchain
-          key: toolchain-a31-v3-${{ hashFiles('ci/fetch_toolchain.sh') }}
+          key: toolchain-a31-v4-${{ hashFiles('ci/fetch_toolchain.sh') }}
 
       - name: Fetch toolchain
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
@@ -93,7 +93,6 @@ jobs:
 
             if [ "$DOWNLOADED" -eq 1 ]; then
               echo "Mengekstrak archive: $URL"
-              file /tmp/tc.archive || true
               case "$URL" in
                 *.tar.zst) tar --use-compress-program=unzstd -xf /tmp/tc.archive -C toolchain/clang ;;
                 *.tar.xz)  tar -xJf /tmp/tc.archive -C toolchain/clang ;;
@@ -112,22 +111,18 @@ jobs:
             CLANG_EXE="$(find toolchain -type f -name 'clang' | head -n1 || true)"
             [ -n "$CLANG_EXE" ] && chmod +x "$CLANG_EXE" || true
           fi
-          if [ -z "$CLANG_EXE" ]; then
-            echo "ERROR: Binary clang tidak ditemukan di toolchain/"
-            find toolchain -maxdepth 4 -ls || true
-            exit 1
-          fi
+          test -n "$CLANG_EXE"
           CLANG_BIN="$(cd "$(dirname "$CLANG_EXE")" && pwd)"
           echo "TOOLCHAIN_BIN=$CLANG_BIN" >> "$GITHUB_ENV"
-          echo "TOOLCHAIN_BIN=$CLANG_BIN"
+          ls -la "$CLANG_BIN" | head -n 30
 
       - name: Cache ccache
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-a31-v3-${{ github.sha }}
+          key: ccache-a31-v4-${{ github.sha }}
           restore-keys: |
-            ccache-a31-v3-
+            ccache-a31-v4-
 
       - name: Patch known MT6768 Clang errors
         run: |
@@ -192,14 +187,21 @@ jobs:
             test -x "$CLANG_DIR/clang"
             export PATH="$CLANG_DIR:/usr/bin:$PATH"
 
+            "$CLANG_DIR/clang" --version || true
+            which aarch64-linux-gnu-as || true
+            which ld.lld || true
+
             DEFCONFIG="a31_defconfig"
             [ -f "arch/arm64/configs/$DEFCONFIG" ] || DEFCONFIG="$(ls arch/arm64/configs/*a31* 2>/dev/null | head -n1 | xargs basename)"
+
+            CC_CMD="clang --target=aarch64-linux-gnu"
+            [ "${USE_CCACHE:-0}" = "1" ] && CC_CMD="ccache clang --target=aarch64-linux-gnu"
 
             MAKE_ARGS=(
               -j"$(nproc)"
               O=out
               ARCH=arm64
-              CC="ccache clang"
+              CC="$CC_CMD"
               LD=ld.lld
               AR=llvm-ar
               NM=llvm-nm
