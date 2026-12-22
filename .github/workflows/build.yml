@@ -35,7 +35,7 @@ jobs:
       DEVICE_MODEL: "SM-A315F"
       ARCH: "arm64"
       SUBARCH: "arm64"
-      TOOLCHAIN_URL: "https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20230709-release/Clang-16.0.6-20230709.tar.gz"
+      TOOLCHAIN_URL: "https://github.com/ZyCromerZ/Clang/releases/download/14.0.6-20261022-release/Clang-14.0.6-20261022.tar.gz"
       USE_CCACHE: "1"
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 1500M
@@ -66,7 +66,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: toolchain
-          key: toolchain-a31-v2-${{ hashFiles('ci/fetch_toolchain.sh') }}
+          key: toolchain-a31-v3-${{ hashFiles('ci/fetch_toolchain.sh') }}
 
       - name: Fetch toolchain
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
@@ -93,6 +93,7 @@ jobs:
 
             if [ "$DOWNLOADED" -eq 1 ]; then
               echo "Mengekstrak archive: $URL"
+              file /tmp/tc.archive || true
               case "$URL" in
                 *.tar.zst) tar --use-compress-program=unzstd -xf /tmp/tc.archive -C toolchain/clang ;;
                 *.tar.xz)  tar -xJf /tmp/tc.archive -C toolchain/clang ;;
@@ -106,10 +107,14 @@ jobs:
             fi
           fi
 
-          CLANG_EXE="$(find toolchain -maxdepth 5 -type f -name clang -executable | head -n1 || true)"
+          CLANG_EXE="$(find toolchain -type f \( -name 'clang' -o -name 'clang-*' \) -executable | grep -E '/bin/clang(-[0-9]+)?$' | head -n1 || true)"
+          if [ -z "$CLANG_EXE" ]; then
+            CLANG_EXE="$(find toolchain -type f -name 'clang' | head -n1 || true)"
+            [ -n "$CLANG_EXE" ] && chmod +x "$CLANG_EXE" || true
+          fi
           if [ -z "$CLANG_EXE" ]; then
             echo "ERROR: Binary clang tidak ditemukan di toolchain/"
-            ls -la toolchain || true
+            find toolchain -maxdepth 4 -ls || true
             exit 1
           fi
           CLANG_BIN="$(cd "$(dirname "$CLANG_EXE")" && pwd)"
@@ -120,9 +125,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-a31-v2-${{ github.sha }}
+          key: ccache-a31-v3-${{ github.sha }}
           restore-keys: |
-            ccache-a31-v2-
+            ccache-a31-v3-
 
       - name: Patch known MT6768 Clang errors
         run: |
@@ -181,7 +186,7 @@ jobs:
 
             CLANG_DIR="${TOOLCHAIN_BIN:-}"
             if [ -z "$CLANG_DIR" ] || [ ! -x "$CLANG_DIR/clang" ]; then
-              CLANG_EXE="$(find toolchain -maxdepth 5 -type f -name clang -executable | head -n1 || true)"
+              CLANG_EXE="$(find toolchain -type f -name 'clang' -executable | grep -E '/bin/clang$' | head -n1 || true)"
               [ -n "$CLANG_EXE" ] && CLANG_DIR="$(cd "$(dirname "$CLANG_EXE")" && pwd)"
             fi
             test -x "$CLANG_DIR/clang"
