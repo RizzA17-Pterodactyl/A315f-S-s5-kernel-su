@@ -94,6 +94,9 @@ jobs:
                r'\1\t\treturn;\n', re.S)
           edit(p, r'#ifdef CONFIG_KSU_SUSFS_SUS_MAP\nskip_sus_map_walk:\n#endif[^\n]*\n', '')
           PY
+          # dua fungsi yang tidak ada di kernel 4.14
+          sed -i 's/inotify_mark_user_mask(mark)/(mark->mask \& IN_ALL_EVENTS)/' fs/notify/fdinfo.c
+          sed -i 's/^\( *\)strncpy_from_user_nofault(arg,/\1ksu_strncpy_from_user_nofault(arg,/' KernelSU/kernel/sulog/event.c
 
       - name: Pasang hook SukiSU ke kernel
         run: |
