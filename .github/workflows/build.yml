@@ -35,7 +35,7 @@ jobs:
       DEVICE_MODEL: "SM-A315F"
       ARCH: "arm64"
       SUBARCH: "arm64"
-      TOOLCHAIN_URL: ""
+      TOOLCHAIN_URL: "https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20230709-release/Clang-16.0.6-20230709.tar.gz"
       USE_CCACHE: "1"
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 1500M
@@ -59,14 +59,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential bc bison flex libssl-dev libelf-dev lz4 ccache \
             device-tree-compiler python3 zip unzip cpio rsync curl git zlib1g-dev \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu zstd
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu zstd jq
 
       - name: Cache toolchain
         id: toolchain-cache
         uses: actions/cache@v4
         with:
           path: toolchain
-          key: toolchain-a31-${{ hashFiles('ci/fetch_toolchain.sh') }}-${{ github.event.inputs.ksu_version || 'default' }}
+          key: toolchain-a31-zyc16-${{ hashFiles('ci/fetch_toolchain.sh') }}
 
       - name: Fetch toolchain
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
@@ -75,14 +75,16 @@ jobs:
           if [ -f ci/fetch_toolchain.sh ]; then
             bash ci/fetch_toolchain.sh
           else
-            if [ -z "$TOOLCHAIN_URL" ]; then
-              echo "ERROR: Isi env.TOOLCHAIN_URL dengan URL archive Clang/LLVM prebuilt yang aktif."
-              exit 1
-            fi
             rm -rf toolchain
             mkdir -p toolchain/clang
-            curl -fsSL --retry 3 --retry-delay 5 "$TOOLCHAIN_URL" -o /tmp/tc.archive
-            case "$TOOLCHAIN_URL" in
+            URL="$TOOLCHAIN_URL"
+            if ! curl -fsSL --retry 3 --retry-delay 5 "$URL" -o /tmp/tc.archive; then
+              echo "URL default gagal, mengambil rilis terbaru ZyCromerZ/Clang dari GitHub API..."
+              URL="$(curl -fsSL https://api.github.com/repos/ZyCromerZ/Clang/releases/latest | jq -r '.assets[] | select(.name | test("Clang-.*\\.tar\\.gz$")) | .browser_download_url' | head -n1)"
+              test -n "$URL"
+              curl -fsSL --retry 3 --retry-delay 5 "$URL" -o /tmp/tc.archive
+            fi
+            case "$URL" in
               *.tar.zst) tar --use-compress-program=unzstd -xf /tmp/tc.archive -C toolchain/clang ;;
               *.tar.xz)  tar -xJf /tmp/tc.archive -C toolchain/clang ;;
               *)         tar -xzf /tmp/tc.archive -C toolchain/clang ;;
@@ -98,9 +100,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-a31-${{ github.sha }}
+          key: ccache-a31-zyc16-${{ github.sha }}
           restore-keys: |
-            ccache-a31-
+            ccache-a31-zyc16-
 
       - name: Patch known MT6768 Clang errors
         run: |
@@ -156,7 +158,13 @@ jobs:
             mkdir -p out dist
             KSU_VER="${KSU_VERSION_OVERRIDE:-$(cat ci/manager-version.txt 2>/dev/null || git rev-list --count HEAD)}"
             export KSU_VER
-            export PATH="${TOOLCHAIN_BIN}:/usr/bin:$PATH"
+
+            CLANG_DIR="${TOOLCHAIN_BIN:-}"
+            if [ -z "$CLANG_DIR" ] || [ ! -x "$CLANG_DIR/clang" ]; then
+              CLANG_DIR="$GITHUB_WORKSPACE/$(find toolchain -maxdepth 4 -type f -name clang -executable | head -n1 | xargs dirname || true)"
+            fi
+            test -x "$CLANG_DIR/clang"
+            export PATH="$CLANG_DIR:/usr/bin:$PATH"
 
             DEFCONFIG="a31_defconfig"
             [ -f "arch/arm64/configs/$DEFCONFIG" ] || DEFCONFIG="$(ls arch/arm64/configs/*a31* 2>/dev/null | head -n1 | xargs basename)"
