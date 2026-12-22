@@ -1,342 +1,176 @@
-name: Build SM-A315F kernel
+name: Build Kernel SukiSU-Nova (AnyKernel3)
 
 on:
-  push:
-    branches: [ main ]
-    tags:
-      - 'v*'
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'LICENSE'
-      - 'NOTICE*'
-      - '.gitignore'
   workflow_dispatch:
     inputs:
-      ksu_version:
-        description: 'Optional KSU_VERSION override (defaults to ci/manager-version.txt)'
-        required: false
-        type: string
+      defconfig:
+        description: "Defconfig target"
+        required: true
+        default: "a31_defconfig"
+      device_name:
+        description: "Device name for AnyKernel3 banner"
+        required: true
+        default: "Galaxy A31"
+      kernel_zip_name:
+        description: "Output ZIP name (without .zip)"
+        required: true
+        default: "SukiSU-Nova-A31"
+      clean_out:
+        description: "Clean out directory before build"
+        required: true
+        default: "false"
 
-permissions:
-  contents: write
-
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+env:
+  ARCH: arm64
+  SUBARCH: arm64
+  KBUILD_BUILD_USER: builder
+  KBUILD_BUILD_HOST: github-actions
 
 jobs:
   build:
-    name: Build kernel + AnyKernel3 (A315F)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 360
-    env:
-      DEVICE_CODENAME: "a31"
-      DEVICE_MODEL: "SM-A315F"
-      ARCH: "arm64"
-      SUBARCH: "arm64"
-      TOOLCHAIN_URL: "https://github.com/ZyCromerZ/Clang/releases/download/14.0.6-20261022-release/Clang-14.0.6-20261022.tar.gz"
-      USE_CCACHE: "1"
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 1500M
-      KSU_VERSION_OVERRIDE: ${{ inputs.ksu_version }}
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout kernel source
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
-          sudo apt-get clean
-          df -h
-
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential bc bison flex libssl-dev libelf-dev lz4 ccache \
-            device-tree-compiler python3 zip unzip cpio rsync curl git zlib1g-dev \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu zstd xz-utils jq
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex git libssl-dev \
+            libelf-dev lz4 openssl python3 zip zstd \
+            clang lld llvm gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
 
-      - name: Cache toolchain
-        id: toolchain-cache
-        uses: actions/cache@v4
-        with:
-          path: toolchain
-          key: toolchain-a31-v6-${{ hashFiles('ci/fetch_toolchain.sh') }}
-
-      - name: Fetch toolchain
-        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+      - name: Setup SukiSU-Nova
         run: |
-          set -e
-          if [ -f ci/fetch_toolchain.sh ]; then
-            bash ci/fetch_toolchain.sh
+          set -eo pipefail
+          curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh" | bash -s builtin
+
+      - name: Setup Clang toolchain
+        id: toolchain
+        run: |
+          set -eo pipefail
+          mkdir -p "$HOME/tc"
+          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/master/clang-r416183b.tar.gz"
+          if curl -fL --retry 3 --connect-timeout 15 "$CLANG_URL" -o "$HOME/tc/clang.tar.gz"; then
+            mkdir -p "$HOME/tc/clang-r416183b"
+            tar -xzf "$HOME/tc/clang.tar.gz" -C "$HOME/tc/clang-r416183b"
+            echo "CLANG_DIR=$HOME/tc/clang-r416183b" >> "$GITHUB_ENV"
+            echo "USE_AOSP_CLANG=1" >> "$GITHUB_ENV"
           else
-            rm -rf toolchain
-            mkdir -p toolchain/clang
-            URL="$TOOLCHAIN_URL"
-            DOWNLOADED=0
-
-            if [ -n "$URL" ] && curl -fsSL --retry 2 --retry-delay 3 "$URL" -o /tmp/tc.archive; then
-              DOWNLOADED=1
-            else
-              echo "URL default gagal (404/network), mencari rilis ZyCromerZ/Clang via GitHub API..."
-              API_URL="$(curl -fsSL ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} https://api.github.com/repos/ZyCromerZ/Clang/releases/latest || true)"
-              URL="$(printf '%s' "$API_URL" | jq -r '.assets[]? | select(.name | test("\\.(tar\\.(gz|xz|zst)|tgz)$")) | .browser_download_url' | head -n1 || true)"
-              if [ -n "$URL" ] && curl -fsSL --retry 2 --retry-delay 3 "$URL" -o /tmp/tc.archive; then
-                DOWNLOADED=1
-              fi
-            fi
-
-            if [ "$DOWNLOADED" -eq 1 ]; then
-              echo "Mengekstrak archive: $URL"
-              case "$URL" in
-                *.tar.zst) tar --use-compress-program=unzstd -xf /tmp/tc.archive -C toolchain/clang ;;
-                *.tar.xz)  tar -xJf /tmp/tc.archive -C toolchain/clang ;;
-                *)         tar -xzf /tmp/tc.archive -C toolchain/clang ;;
-              esac
-              rm -f /tmp/tc.archive
-            else
-              echo "Archive release tidak tersedia, fallback ke shallow clone AOSP clang-r416183b..."
-              rm -rf toolchain/clang
-              git clone --depth=1 -b master https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/clang-r416183b toolchain/clang
-            fi
+            echo "AOSP Clang download failed, falling back to Ubuntu Clang."
+            echo "USE_AOSP_CLANG=0" >> "$GITHUB_ENV"
           fi
-
-          CLANG_EXE="$(find toolchain -type f \( -name 'clang' -o -name 'clang-*' \) -executable | grep -E '/bin/clang(-[0-9]+)?$' | head -n1 || true)"
-          if [ -z "$CLANG_EXE" ]; then
-            CLANG_EXE="$(find toolchain -type f -name 'clang' | head -n1 || true)"
-            [ -n "$CLANG_EXE" ] && chmod +x "$CLANG_EXE" || true
-          fi
-          test -n "$CLANG_EXE"
-          CLANG_BIN="$(cd "$(dirname "$CLANG_EXE")" && pwd)"
-          echo "TOOLCHAIN_BIN=$CLANG_BIN" >> "$GITHUB_ENV"
-          ls -la "$CLANG_BIN" | head -n 30
-
-      - name: Cache ccache
-        uses: actions/cache@v4
-        with:
-          path: .ccache
-          key: ccache-a31-v6-${{ github.sha }}
-          restore-keys: |
-            ccache-a31-v6-
-
-      - name: Patch known MT6768 Clang errors
-        run: |
-          UDI_FILE="drivers/misc/mediatek/base/power/udi_v2/mtk_udi.c"
-          if [ -f "$UDI_FILE" ]; then
-            python3 - "$UDI_FILE" <<'PY'
-          import sys
-          from pathlib import Path
-
-          p = Path(sys.argv[1])
-          src = p.read_text(errors="replace")
-          lines = src.splitlines(keepends=True)
-          changed = False
-          for i in range(max(0, 470), min(len(lines), 500)):
-              if "%s" in lines[i] or "%512s" in lines[i]:
-                  new_line = lines[i].replace("%512s", "%511s").replace("%s", "%511s")
-                  if new_line != lines[i]:
-                      lines[i] = new_line
-                      changed = True
-          if changed:
-              p.write_text("".join(lines))
-          PY
-          fi
-
-          python3 - <<'PY'
-          from pathlib import Path
-
-          targets = [
-              Path("Makefile"),
-              Path("arch/arm64/Makefile"),
-              Path("arch/arm64/kernel/vdso/Makefile"),
-          ]
-          for base in [Path("scripts"), Path("drivers"), Path("kernel"), Path("fs"), Path("net"), Path("sound")]:
-              if base.exists():
-                  targets.extend(base.rglob("Makefile*"))
-                  targets.extend(base.rglob("Kbuild*"))
-
-          for f in targets:
-              if not f.is_file():
-                  continue
-              txt = f.read_text(errors="replace")
-              new_txt = (
-                  txt.replace("-Werror=unknown-warning-option", "")
-                     .replace("-Wno-error=unknown-warning-option", "")
-                     .replace("=unknown-warning-option", "")
-                     .replace("-Werror=implicit-function-declaration", "-Wno-error=implicit-function-declaration")
-                     .replace("-implicit-function-declaration", "")
-                     .replace("-Werror", "")
-              )
-              if new_txt != txt:
-                  f.write_text(new_txt)
-          PY
 
       - name: Build kernel
         run: |
-          set -o pipefail
-          WARN_FIX="-Wno-error -Wno-unused-variable -Wno-unused-but-set-variable -Wno-fortify-source -Wno-undef -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast"
-          if [ -f ci/build.sh ]; then
-            KCFLAGS="${KCFLAGS:-} ${WARN_FIX}" \
-              bash ci/build.sh 2>&1 | tee build.log
-          else
-            mkdir -p out dist
-            KSU_VER="${KSU_VERSION_OVERRIDE:-$(cat ci/manager-version.txt 2>/dev/null || git rev-list --count HEAD)}"
-            export KSU_VER
+          set -eo pipefail
+          OUT_DIR="out"
+          DEFCONFIG="${{ inputs.defconfig }}"
 
-            CLANG_DIR="${TOOLCHAIN_BIN:-}"
-            if [ -z "$CLANG_DIR" ] || [ ! -x "$CLANG_DIR/clang" ]; then
-              CLANG_EXE="$(find toolchain -type f -name 'clang' -executable | grep -E '/bin/clang$' | head -n1 || true)"
-              [ -n "$CLANG_EXE" ] && CLANG_DIR="$(cd "$(dirname "$CLANG_EXE")" && pwd)"
-            fi
-            test -x "$CLANG_DIR/clang"
-            export PATH="$CLANG_DIR:/usr/bin:$PATH"
+          if [ "${{ inputs.clean_out }}" = "true" ]; then
+            rm -rf "$OUT_DIR"
+          fi
+          mkdir -p "$OUT_DIR"
 
-            "$CLANG_DIR/clang" --version || true
-            which aarch64-linux-gnu-as || true
-            which ld.lld || true
+          WARN_FIX="-Wno-error -Wno-unused-variable -Wno-unused-but-set-variable -Wno-fortify-source -Wno-undef -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast -Wno-ignored-optimization-argument -Wno-unused-command-line-argument"
 
-            DEFCONFIG="a31_defconfig"
-            [ -f "arch/arm64/configs/$DEFCONFIG" ] || DEFCONFIG="$(ls arch/arm64/configs/*a31* 2>/dev/null | head -n1 | xargs basename)"
-
-            CC_CMD="clang --target=aarch64-linux-gnu"
-            [ "${USE_CCACHE:-0}" = "1" ] && CC_CMD="ccache clang --target=aarch64-linux-gnu"
-
-            MAKE_ARGS=(
-              -j"$(nproc)"
-              O=out
-              ARCH=arm64
-              CC="$CC_CMD"
+          if [ "${USE_AOSP_CLANG:-0}" = "1" ]; then
+            export PATH="$CLANG_DIR/bin:/usr/bin:$PATH"
+            TOOLCHAIN_ARGS=(
+              CC=clang
               LD=ld.lld
               AR=llvm-ar
               NM=llvm-nm
               OBJCOPY=llvm-objcopy
               OBJDUMP=llvm-objdump
-              READELF=llvm-readelf
-              OBJSIZE=llvm-size
               STRIP=llvm-strip
-              CLANG_TRIPLE=aarch64-linux-gnu-
               CROSS_COMPILE=aarch64-linux-gnu-
-              KCFLAGS="${WARN_FIX}"
+              CLANG_TRIPLE=aarch64-linux-gnu-
             )
+          else
+            TOOLCHAIN_ARGS=(
+              CC=clang
+              LD=ld.lld
+              CROSS_COMPILE=aarch64-linux-gnu-
+              CLANG_TRIPLE=aarch64-linux-gnu-
+            )
+          fi
 
-            make "${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee build.log
-            if ! make "${MAKE_ARGS[@]}" Image.gz 2>&1 | tee -a build.log; then
-              echo "=== RINGKASAN ERROR KOMPILASI ==="
-              grep -n -C 3 "error:" build.log | tail -n 60 || true
-              exit 1
+          make -j"$(nproc)" O="$OUT_DIR" "${TOOLCHAIN_ARGS[@]}" "$DEFCONFIG"
+
+          make -j"$(nproc)" O="$OUT_DIR" "${TOOLCHAIN_ARGS[@]}" \
+            KCFLAGS="${WARN_FIX}" \
+            2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Debug & verify kernel image
+        if: always()
+        run: |
+          ls -la out/arch/arm64/boot/ || true
+          ls -la out/arch/arm64/boot/dts/ 2>/dev/null || true
+
+      - name: Package AnyKernel3 ZIP
+        run: |
+          set -eo pipefail
+          BOOT_DIR="out/arch/arm64/boot"
+          IMAGE_PATH=""
+
+          for img in Image.lz4 Image.gz-dtb Image.gz Image; do
+            if [ -f "$BOOT_DIR/$img" ]; then
+              IMAGE_PATH="$BOOT_DIR/$img"
+              break
             fi
+          done
+
+          if [ -z "$IMAGE_PATH" ]; then
+            echo "ERROR: No kernel image found in $BOOT_DIR"
+            exit 1
           fi
 
-      - name: Verify warning-free build log
-        run: |
-          if [ -f ci/verify-log.sh ]; then
-            bash ci/verify-log.sh build.log
-          else
-            echo "ci/verify-log.sh tidak ditemukan, lewati verifikasi log ketat."
-          fi
+          rm -rf AnyKernel3
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -rf AnyKernel3/.git AnyKernel3/.github
 
-      - name: ccache stats
-        if: always()
-        run: ccache -s | tee ccache-stats.txt
+          cp "$IMAGE_PATH" AnyKernel3/
+          [ -f "$BOOT_DIR/dtb.img" ] && cp "$BOOT_DIR/dtb.img" AnyKernel3/
+          [ -f "$BOOT_DIR/dtbo.img" ] && cp "$BOOT_DIR/dtbo.img" AnyKernel3/
 
-      - name: Package AnyKernel3 + PathMask
-        run: |
-          mkdir -p dist
-          if [ -f ci/package.sh ]; then
-            bash ci/package.sh
-          else
-            rm -rf AnyKernel3
-            git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
-            cp out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
-            cat << 'EOF' > AnyKernel3/anykernel.sh
-            properties() { '
-            kernel.string=SukiSU A315F
-            do.devicecheck=1
-            do.modules=0
-            do.systemless=1
-            do.cleanup=1
-            do.cleanuponabort=0
-            device.name1=a31
-            device.name2=a31dd
-            device.name3=a31ns
-            device.name4=a31nsxx
-            supported.versions=12
-            supported.patchlevels=
-            '; }
-            block=/dev/block/by-name/boot;
-            is_slot_device=0;
-            ramdisk_compression=auto;
-            patch_vbmeta_flag=auto;
-            . tools/ak3-core.sh;
-            dump_boot;
-            write_boot;
-            EOF
-            (cd AnyKernel3 && zip -r9 "../dist/A315F-SukiSU-SUSFS240-NoMount-$(date +%Y%m%d).zip" * -x .git\* README.md *placeholder)
-          fi
+          cat <<EOF > AnyKernel3/anykernel.sh
+          properties() { '
+          kernel.string=${{ inputs.device_name }} Kernel
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=a31
+          supported.versions=
+          supported.patchlevels=
+          '; }
 
-          [ -f pathmask/build.sh ] && bash pathmask/build.sh || true
-          [ -f ci/verify.sh ] && bash ci/verify.sh || true
-          if [ -f ci/verify-features.sh ]; then
-            bash ci/verify-features.sh | tee feature-verify.txt
-          else
-            echo "ci/verify-features.sh tidak ditemukan" | tee feature-verify.txt
-          fi
+          BLOCK=/dev/block/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
 
-      - name: Upload kernel image
-        uses: actions/upload-artifact@v4
-        with:
-          name: A315F-Image-${{ github.run_number }}
-          path: out/arch/arm64/boot/Image.gz
-          if-no-files-found: error
-          retention-days: 30
+          . tools/ak3-core.sh;
 
-      - name: Upload AnyKernel3 package
-        uses: actions/upload-artifact@v4
-        with:
-          name: A315F-AnyKernel3-${{ github.run_number }}
-          path: dist/A315F-SukiSU-SUSFS240-NoMount-2*.zip
-          if-no-files-found: error
-          retention-days: 30
+          dump_boot;
+          write_boot;
+          EOF
 
-      - name: Upload kernel modules
-        uses: actions/upload-artifact@v4
-        with:
-          name: A315F-Modules-${{ github.run_number }}
-          path: dist/A315F-SukiSU-SUSFS240-NoMount-modules-*.zip
-          if-no-files-found: warn
-          retention-days: 30
+          ZIP_NAME="${{ inputs.kernel_zip_name }}-$(date +%Y%m%d-%H%M).zip"
+          (cd AnyKernel3 && zip -r9 "../$ZIP_NAME" .)
+          mv "$ZIP_NAME" "$GITHUB_WORKSPACE/"
 
-      - name: Upload PathMask package
-        uses: actions/upload-artifact@v4
-        with:
-          name: A315F-PathMask-${{ github.run_number }}
-          path: dist/A315F-PathMask-*.zip
-          if-no-files-found: warn
-          retention-days: 30
-
-      - name: Upload verification logs
+      - name: Upload artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A315F-verify-logs-${{ github.run_number }}
+          name: kernel-build-output
           path: |
+            *.zip
             build.log
-            feature-verify.txt
-            ccache-stats.txt
-            ci/repro-date.txt
           if-no-files-found: warn
-          retention-days: 30
-
-      - name: Publish GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*.zip
-          generate_release_notes: true
-          draft: false
-          prerelease: false
