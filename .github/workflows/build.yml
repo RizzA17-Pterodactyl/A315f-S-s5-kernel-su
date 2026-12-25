@@ -1,4 +1,4 @@
-name: Build Kernel SukiSU-Nova (AnyKernel3)
+name: Build Kernel BakaSU + SUSFS Inline (AnyKernel3)
 
 on:
   workflow_dispatch:
@@ -14,7 +14,11 @@ on:
       kernel_zip_name:
         description: "Output ZIP name (without .zip)"
         required: true
-        default: "SukiSU-Nova-A31"
+        default: "BakaSU-SUSFS-A31"
+      ksu_ref:
+        description: "Commit Baka-SU/BakaSU"
+        required: true
+        default: "4ccbfff022d30158990098e915066f10dc273534"
 
 env:
   ARCH: arm64
@@ -40,34 +44,28 @@ jobs:
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
 
-      - name: Setup SukiSU-Nova (builtin)
+      - name: Setup BakaSU
         run: |
           set -eo pipefail
-          curl -fLSs https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/builtin/kernel/setup.sh | bash -s 4bec532dd447e2852aa8932afa768255350c103a
-          test -f drivers/kernelsu/Kconfig
+          test ! -e drivers/kernelsu
+          git clone https://github.com/Baka-SU/BakaSU.git KernelSU
+          git -C KernelSU checkout "${{ inputs.ksu_ref }}"
           git -C KernelSU log -1 --oneline
+          ln -s ../KernelSU/kernel drivers/kernelsu
+          grep -q 'kernelsu/' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          test -f drivers/kernelsu/Kconfig
 
       - name: Patch source
         run: |
           set -eo pipefail
           sed -i 's/\bp = ENOENT;/p = ERR_PTR(-ENOENT);/g' crypto/tcrypt_procfs.c
-          # static_call.h tidak ada di kernel 4.14
-          sed -i '/#include <linux\/static_call.h>/d' KernelSU/kernel/kernel_includes.h
-          # access_ok di 4.14 butuh 3 argumen
-          sed -i 's/!access_ok(u64_to_user_ptr/!ksu_access_ok(u64_to_user_ptr/' KernelSU/kernel/extension/kpm/kpm.c
-          # kvcalloc belum ada di kernel 4.14
-          sed -i 's/kvcalloc(cmd\.count, sizeof(\*\([a-z]*\)), GFP_KERNEL)/kvmalloc_array(cmd.count, sizeof(*\1), GFP_KERNEL | __GFP_ZERO)/' KernelSU/kernel/supercall/dispatch.c
-          # samakan nomor versi kernel dengan manager (manager minimal 32513)
-          sed -i 's/^VERSION_OFFSET  := 4001/VERSION_OFFSET  := -996/' KernelSU/kernel/Makefile
-          grep -q '^VERSION_OFFSET  := -996' KernelSU/kernel/Makefile
-          # mtk_vcodec_mem.o tercatat dua kali (duplicate symbol saat link)
           sed -i 's/ += mtk-vcu\.o mtk_vcodec_mem\.o/ += mtk-vcu.o/' drivers/media/platform/mtk-vcu/Makefile
 
       - name: Patch SuSFS v2 (kernel 4.14)
         run: |
           set -eo pipefail
-          curl -fLSs https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b/Patches/Patch/susfs_patch_to_4.14.patch -o /tmp/susfs.patch
-          # Satu potongan di fs/namespace.c memang ditolak, diperbaiki di bawah
+          curl --retry 5 --retry-delay 5 --retry-all-errors -fLSs https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b/Patches/Patch/susfs_patch_to_4.14.patch -o /tmp/susfs.patch
           patch -p1 -F3 < /tmp/susfs.patch || true
           test "$(find . -name '*.rej' -not -path './toolchain/*')" = "./fs/namespace.c.rej"
           python3 - <<'PY'
@@ -95,65 +93,169 @@ jobs:
                r'\1\t\treturn;\n', re.S)
           edit(p, r'#ifdef CONFIG_KSU_SUSFS_SUS_MAP\nskip_sus_map_walk:\n#endif[^\n]*\n', '')
           PY
-          # dua fungsi yang tidak ada di kernel 4.14
           sed -i 's/inotify_mark_user_mask(mark)/(mark->mask \& IN_ALL_EVENTS)/' fs/notify/fdinfo.c
-          sed -i 's/^\( *\)strncpy_from_user_nofault(arg,/\1ksu_strncpy_from_user_nofault(arg,/' KernelSU/kernel/sulog/event.c
 
-      - name: Pasang hook SukiSU ke kernel
+      - name: Pasang hook KernelSU ke kernel
         run: |
           set -eo pipefail
-          curl -fLSs https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b/Patches/susfs_inline_hook_patches.sh -o /tmp/hooks.sh
+          curl --retry 5 --retry-delay 5 --retry-all-errors -fLSs https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b/Patches/susfs_inline_hook_patches.sh -o /tmp/hooks.sh
           bash /tmp/hooks.sh
-          # Skrip tidak berhenti saat gagal, jadi cek satu per satu
           grep -q ksu_handle_execveat fs/exec.c
           grep -q ksu_handle_faccessat fs/open.c
           grep -q ksu_handle_stat fs/stat.c
+          grep -q ksu_handle_vfs_fstat fs/stat.c
           grep -q ksu_handle_sys_read fs/read_write.c
           grep -q ksu_handle_sys_reboot kernel/reboot.c
           grep -q ksu_handle_setresuid kernel/sys.c
           grep -q ksu_handle_input_handle_event drivers/input/input.c
 
-      - name: Samakan tipe variabel KSU/SUSFS
+      - name: "Tuning: compiler A55, schedutil, GPU performance"
         run: |
           set -eo pipefail
-          python3 - <<'PY'
-          import os, re, sys
+          mkdir -p source-info
+          : > tuning.txt
+          python3 - <<'PY' >> tuning.txt
+          import sys, re, glob
 
-          files = {}
-          for root in ("fs", "kernel", "drivers/input", "drivers/tty", "security", "include", "KernelSU/kernel"):
-              for d, _, names in os.walk(root):
-                  for n in names:
-                      if n.endswith((".c", ".h")):
-                          p = os.path.join(d, n)
-                          files[p] = open(p, errors="replace").read()
+          def skip(msg):
+              print("LEWAT schedutil: " + msg)
+              sys.exit(0)
 
-          decl = re.compile(r'\bextern\s+(struct\s+static_key_(?:true|false)|int|u32|unsigned\s+int)\s+((?:ksu|susfs)_\w+)\s*(?:__\w+\s*)*;')
-          names = sorted({m.group(2) for s in files.values() for m in decl.finditer(s)})
-          bad = []
-          for name in names:
-              bool_def = re.compile(r'(?m)^(?:bool|_Bool)\s+(?:__\w+\s+)*%s\b\s*(?:__\w+\s*)*(?:=[^;]*)?;' % name)
-              key_def = re.compile(r'(?m)^(?:DEFINE_STATIC_KEY_(?:TRUE|FALSE)(?:_RO)?\(\s*%s\s*\)|struct\s+static_key_(?:true|false)\s+%s\b)' % (name, name))
-              bools = [p for p, s in files.items() if bool_def.search(s)]
-              keys = [p for p, s in files.items() if key_def.search(s)]
-              print(name, "| bool di:", bools, "| static key di:", keys)
-              if not bools:
-                  continue
-              if keys:
-                  bad.append(name + ": ada dua definisi (bool dan static key), cek manual")
-                  continue
-              for p, s in files.items():
-                  new = re.sub(r'\bextern\s+(?:struct\s+static_key_(?:true|false)|int|u32|unsigned\s+int)\s+%s\b' % name,
-                               'extern bool ' + name, s)
-                  new = re.sub(r'static_branch_(likely|unlikely)\(\s*&\s*%s\s*\)' % name, r'\1(%s)' % name, new)
-                  new = re.sub(r'static_key_enabled\(\s*&\s*%s\s*\)' % name, name, new)
-                  if new != s:
-                      if re.search(r'static_(?:branch|key)_\w+\(\s*&\s*%s\b' % name, new):
-                          bad.append(name + ": masih dipakai sebagai static key di " + p)
-                      open(p, "w").write(new)
-                      files[p] = new
-                      print("  diperbaiki:", p)
-          if bad:
-              sys.exit("\n".join(bad))
+          cands = glob.glob("kernel/sched/cpufreq_schedutil.c")
+          if not cands:
+              skip("file cpufreq_schedutil.c tidak ada")
+          path = cands[0]
+          s = open(path).read()
+
+          if "a31_tune: up/down rate" in s:
+              print("schedutil sudah terpasang sebelumnya")
+              sys.exit(0)
+
+          pat = re.compile(
+              r"(tunables->up_rate_limit_us =\n?\s*"
+              r"cpufreq_policy_transition_delay_us\(policy\);\n"
+              r"\ttunables->down_rate_limit_us = )([A-Za-z0-9_]+)(;\n)"
+          )
+          m = pat.search(s)
+          if not m:
+              skip("pola sugov_init tidak cocok")
+
+          repl = (m.group(1).replace(
+                      "cpufreq_policy_transition_delay_us(policy);",
+                      "500; /* a31_tune: up/down rate, naik cepat, turun pelan */")
+                  + "20000" + m.group(3))
+          s = s[:m.start()] + repl + s[m.end():]
+          open(path, "w").write(s)
+          print("OK schedutil: up_rate_limit_us=500 down_rate_limit_us=20000")
+          PY
+          python3 - <<'PY' >> tuning.txt
+          import sys, re
+
+          GED = "drivers/misc/mediatek/gpu/ged/"
+          DVFS_C = GED + "src/ged_dvfs.c"
+          DVFS_H = GED + "include/ged_dvfs.h"
+          SKI_C = GED + "src/ged_ski.c"
+
+          def skip(msg):
+              print("LEWAT gpu_perf: " + msg)
+              sys.exit(0)
+
+          for p in (DVFS_C, DVFS_H, SKI_C):
+              try:
+                  open(p).read()
+              except FileNotFoundError:
+                  skip("file driver GPU tidak ada: " + p)
+
+          files = {p: open(p).read() for p in (DVFS_C, DVFS_H, SKI_C)}
+
+          def ganti(path, old, new):
+              n = files[path].count(old)
+              if n != 1:
+                  skip("pola di %s ditemukan %d kali, bukan 1: %r" % (path, n, old[:60]))
+              files[path] = files[path].replace(old, new)
+
+          if "g_a31_gpu_perf" in files[DVFS_C]:
+              print("gpu_perf sudah terpasang sebelumnya")
+              sys.exit(0)
+
+          # 1) status mode Performance
+          ganti(DVFS_C,
+                "static unsigned int g_computed_freq_id;\n",
+                "static unsigned int g_computed_freq_id;\n"
+                "static unsigned int g_a31_gpu_perf;\n")
+
+          # 2) minta OPP tertinggi SEBELUM batas gpu_max_clock, batas suhu, dan batas daya,
+          #    supaya kedua batas itu tetap berlaku (bukan overclock, bukan lepas thermal)
+          ganti(DVFS_C,
+                "\tif (ged_dvfs_gpu_freq_commit_fp != NULL) {\n\n"
+                "\t\tif (ui32NewFreqID > g_bottom_freq_id) {\n",
+                "\tif (ged_dvfs_gpu_freq_commit_fp != NULL) {\n\n"
+                "\t\tif (g_a31_gpu_perf)\n"
+                "\t\t\tui32NewFreqID = 0;\n\n"
+                "\t\tif (ui32NewFreqID > g_bottom_freq_id) {\n")
+
+          # 3) fungsi set/get, dipanggil dari ged_ski.c
+          ganti(DVFS_C,
+                "unsigned int ged_dvfs_get_custom_boost_gpu_freq(void)\n{\n",
+                "void ged_dvfs_set_gpu_perf(unsigned int enable)\n"
+                "{\n"
+                "\tunsigned int id;\n\n"
+                "\tmutex_lock(&gsDVFSLock);\n"
+                "\tg_a31_gpu_perf = !!enable;\n"
+                "\tid = enable ? 0 : g_last_def_commit_freq_id;\n"
+                "\tged_dvfs_gpu_freq_commit(id, mt_gpufreq_get_freq_by_idx(id),\n"
+                "\t\tGED_DVFS_CUSTOM_BOOST_COMMIT);\n"
+                "\tmutex_unlock(&gsDVFSLock);\n"
+                "}\n\n"
+                "unsigned int ged_dvfs_get_gpu_perf(void)\n"
+                "{\n"
+                "\treturn g_a31_gpu_perf;\n"
+                "}\n\n"
+                "unsigned int ged_dvfs_get_custom_boost_gpu_freq(void)\n{\n")
+
+          # 4) deklarasi header
+          ganti(DVFS_H,
+                "#define GED_DVFS_COMMIT_TYPE            int\n",
+                "#define GED_DVFS_COMMIT_TYPE            int\n\n"
+                "void ged_dvfs_set_gpu_perf(unsigned int enable);\n"
+                "unsigned int ged_dvfs_get_gpu_perf(void);\n")
+
+          # 5) /sys/kernel/gpu/gpu_governor jadi baca-tulis: Default <-> Performance
+          ganti(SKI_C,
+                '#include "ged_ski.h"\n',
+                '#include "ged_ski.h"\n#include "ged_dvfs.h"\n')
+          ganti(SKI_C,
+                'ssize_t gpu_available_governor_show(struct kobject *kobj,\n'
+                '\t\tstruct kobj_attribute *attr, char *buf)\n{\n'
+                '\treturn scnprintf(buf, PAGE_SIZE, "Default\\n");\n}',
+                'ssize_t gpu_available_governor_show(struct kobject *kobj,\n'
+                '\t\tstruct kobj_attribute *attr, char *buf)\n{\n'
+                '\treturn scnprintf(buf, PAGE_SIZE, "Default Performance\\n");\n}')
+          ganti(SKI_C,
+                'ssize_t gpu_governor_show(struct kobject *kobj,\n'
+                '\t\tstruct kobj_attribute *attr, char *buf)\n{\n'
+                '\treturn scnprintf(buf, PAGE_SIZE, "Default\\n");\n}\n\n'
+                'static KOBJ_ATTR_RO(gpu_governor);',
+                'ssize_t gpu_governor_show(struct kobject *kobj,\n'
+                '\t\tstruct kobj_attribute *attr, char *buf)\n{\n'
+                '\treturn scnprintf(buf, PAGE_SIZE, "%s\\n",\n'
+                '\t\tged_dvfs_get_gpu_perf() ? "Performance" : "Default");\n}\n\n'
+                'static ssize_t gpu_governor_store(struct kobject *kobj,\n'
+                '\t\tstruct kobj_attribute *attr, const char *buf, size_t count)\n{\n'
+                '\tif (sysfs_streq(buf, "Performance") || sysfs_streq(buf, "performance"))\n'
+                '\t\tged_dvfs_set_gpu_perf(1);\n'
+                '\telse if (sysfs_streq(buf, "Default") || sysfs_streq(buf, "default"))\n'
+                '\t\tged_dvfs_set_gpu_perf(0);\n'
+                '\telse\n'
+                '\t\treturn -EINVAL;\n\n'
+                '\treturn count;\n'
+                '}\n\n'
+                'static KOBJ_ATTR_RW(gpu_governor);')
+
+          for p, s in files.items():
+              open(p, "w").write(s)
+
+          print("OK gpu_perf: /sys/kernel/gpu/gpu_governor (Default|Performance) terpasang")
           PY
 
       - name: Build kernel
@@ -171,19 +273,33 @@ jobs:
 
           # Matikan proteksi Samsung yang bentrok dengan root
           for o in UH UH_RKP RUSTUH_RKP RUSTUH_KDP RUSTUH_KDP_CRED RUSTUH_KDP_NS \
-                   SECURITY_DEFEX PROCA FIVE KPM; do
+                   SECURITY_DEFEX PROCA FIVE KSU_TRACEPOINT_HOOK KSU_MANUAL_HOOK; do
             scripts/config --file out/.config -d "$o"
           done
           scripts/config --file out/.config -e KSU
           scripts/config --file out/.config -e KSU_SUSFS
+          scripts/config --file out/.config -e KALLSYMS -e KALLSYMS_ALL
+
+          # Aktifkan FPSGO_V3 (source lengkap + Kconfig + hook GED sudah ada di repo ini,
+          # platform folder yang kepakai: fbt/platform/mt6768/, sesuai CONFIG_MTK_PLATFORM="mt6768")
+          scripts/config --file out/.config -e MTK_FPSGO_V3
+
           make "${ARGS[@]}" olddefconfig
           grep -q '^CONFIG_KSU=y' out/.config
           grep -q '^CONFIG_KSU_SUSFS=y' out/.config
+          grep -q '^CONFIG_KALLSYMS_ALL=y' out/.config
+          grep -q '^CONFIG_MTK_FPSGO_V3=y' out/.config
+          if grep -E '^CONFIG_KSU_(TRACEPOINT|MANUAL)_HOOK=y' out/.config; then
+            echo "Metode hook salah"; exit 1
+          fi
           if grep -E '^CONFIG_(UH|UH_RKP|SECURITY_DEFEX|PROCA|FIVE)=y' out/.config; then
             echo "Proteksi Samsung aktif lagi"; exit 1
           fi
 
-          make -j"$(nproc)" "${ARGS[@]}" KCFLAGS=-w 2>&1 | tee build.log
+          # Cortex-A55: clang r383902 (clang 11) mengabaikan -mtune di ARM64,
+          # jadi -mcpu dipakai; A55 dan A75 sama-sama ARMv8.2 jadi -mcpu=cortex-a55 aman untuk keduanya
+          make -j"$(nproc)" "${ARGS[@]}" KCFLAGS="-w -mcpu=cortex-a55" 2>&1 | tee build.log
+          grep -q -- '-mcpu=cortex-a55' out/arch/arm64/kernel/.setup.o.cmd
 
       - name: Tampilkan error
         if: failure()
@@ -194,7 +310,8 @@ jobs:
         run: |
           set -eo pipefail
           test -f out/arch/arm64/boot/Image.gz
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git
+          git clone https://github.com/osm0sis/AnyKernel3.git
+          git -C AnyKernel3 checkout 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
           rm -rf AnyKernel3/.git AnyKernel3/.github
           cp out/arch/arm64/boot/Image.gz AnyKernel3/
 
@@ -222,6 +339,32 @@ jobs:
           cd AnyKernel3
           zip -r9 "../${{ inputs.kernel_zip_name }}-$(date +%Y%m%d-%H%M).zip" .
 
+      - name: Tampilkan versi dan tuning
+        run: |
+          set -eo pipefail
+          KREL=$(cat out/include/config/kernel.release)
+          SUSFS=$(sed -n 's/^#define SUSFS_VERSION "\(.*\)"/\1/p' include/linux/susfs.h)
+          KSU=$(grep -iE '(BakaSU|KernelSU).*version' build.log | head -3 || true)
+          FPSGO=$(grep -q '^CONFIG_MTK_FPSGO_V3=y' out/.config && echo "aktif" || echo "tidak aktif")
+          {
+            echo "## Info hasil build"
+            echo "- Kernel: $KREL"
+            echo "- SUSFS: ${SUSFS:-tidak terbaca}"
+            echo "- BakaSU:"
+            echo ''
+            echo "${KSU:-tidak terbaca, cek build.log}"
+            echo ''
+            echo "- Manager: pakai versi yang nomornya sama atau lebih tinggi dari versi kernel di atas"
+            echo "- https://github.com/Baka-SU/BakaSU/releases"
+            echo ''
+            echo "## Tuning"
+            cat tuning.txt
+            echo ''
+            echo "GPU: tulis Performance atau Default ke /sys/kernel/gpu/gpu_governor (kalau baris OK gpu_perf ada di atas)"
+            echo "FPSGO_V3: $FPSGO"
+          } | tee info-build.txt >> "$GITHUB_STEP_SUMMARY"
+          cat info-build.txt
+
       - name: Upload artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -230,4 +373,5 @@ jobs:
           path: |
             *.zip
             build.log
+            info-build.txt
           if-no-files-found: warn
