@@ -292,14 +292,31 @@ jobs:
           scripts/config --file out/.config --set-str LOCALVERSION "-${{ env.KERNEL_NAME }}"
 
           make "${ARGS[@]}" olddefconfig
-          grep -q '^CONFIG_KSU=y' out/.config
-          grep -q '^CONFIG_KSU_SUSFS=y' out/.config
-          grep -q '^CONFIG_KALLSYMS_ALL=y' out/.config
-          grep -q '^CONFIG_MTK_FPSGO_V3=y' out/.config
-          grep -q '^CONFIG_NONLINEAR_FREQ_CTL=y' out/.config
-          grep -q '^CONFIG_TCP_CONG_BBR=y' out/.config
-          grep -q '^CONFIG_NET_SCH_FQ=y' out/.config
-          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"' out/.config
+
+          # Validasi diagnostik: cek semua config satu per satu, laporkan semua sebelum gagal
+          MISSING=0
+          check() {
+            if ! grep -qE "^$1$" out/.config; then
+              echo "HILANG: $1"
+              MISSING=1
+            else
+              echo "OK: $1"
+            fi
+          }
+          check 'CONFIG_KSU=y'
+          check 'CONFIG_KSU_SUSFS=y'
+          check 'CONFIG_KALLSYMS_ALL=y'
+          check 'CONFIG_MTK_FPSGO_V3=y'
+          check 'CONFIG_NONLINEAR_FREQ_CTL=y'
+          check 'CONFIG_TCP_CONG_BBR=y'
+          check 'CONFIG_NET_SCH_FQ=y'
+          check 'CONFIG_DEFAULT_TCP_CONG="bbr"'
+
+          if [ "$MISSING" = "1" ]; then
+            echo "=== Ada config yang tidak ter-set, lihat daftar HILANG di atas ==="
+            exit 1
+          fi
+
           if grep -E '^CONFIG_KSU_(TRACEPOINT|MANUAL)_HOOK=y' out/.config; then
             echo "Metode hook salah"; exit 1
           fi
@@ -316,7 +333,7 @@ jobs:
       - name: Tampilkan error
         if: failure()
         run: |
-          grep -nE -B3 -A5 "error:|undefined (symbol|reference)|No rule to make" build.log | head -80 || true
+          test -f build.log && grep -nE -B3 -A5 "error:|undefined (symbol|reference)|No rule to make" build.log | head -80 || echo "build.log belum ada (gagal sebelum tahap compile, cek log step Build kernel di atas)"
 
       - name: Package AnyKernel3 ZIP
         run: |
