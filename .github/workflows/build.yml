@@ -14,7 +14,7 @@ on:
       kernel_zip_name:
         description: "Output ZIP name (without .zip)"
         required: true
-        default: "BakaSU-SUSFS-A31"
+        default: "KyySync-perf+-A31"
       ksu_ref:
         description: "Commit Baka-SU/BakaSU"
         required: true
@@ -26,6 +26,7 @@ env:
   ANDROID_MAJOR_VERSION: r
   KBUILD_BUILD_USER: builder
   KBUILD_BUILD_HOST: github-actions
+  KERNEL_NAME: "KyySync-perf+"
 
 jobs:
   build:
@@ -178,14 +179,11 @@ jobs:
               print("gpu_perf sudah terpasang sebelumnya")
               sys.exit(0)
 
-          # 1) status mode Performance
           ganti(DVFS_C,
                 "static unsigned int g_computed_freq_id;\n",
                 "static unsigned int g_computed_freq_id;\n"
                 "static unsigned int g_a31_gpu_perf;\n")
 
-          # 2) minta OPP tertinggi SEBELUM batas gpu_max_clock, batas suhu, dan batas daya,
-          #    supaya kedua batas itu tetap berlaku (bukan overclock, bukan lepas thermal)
           ganti(DVFS_C,
                 "\tif (ged_dvfs_gpu_freq_commit_fp != NULL) {\n\n"
                 "\t\tif (ui32NewFreqID > g_bottom_freq_id) {\n",
@@ -194,7 +192,6 @@ jobs:
                 "\t\t\tui32NewFreqID = 0;\n\n"
                 "\t\tif (ui32NewFreqID > g_bottom_freq_id) {\n")
 
-          # 3) fungsi set/get, dipanggil dari ged_ski.c
           ganti(DVFS_C,
                 "unsigned int ged_dvfs_get_custom_boost_gpu_freq(void)\n{\n",
                 "void ged_dvfs_set_gpu_perf(unsigned int enable)\n"
@@ -213,14 +210,12 @@ jobs:
                 "}\n\n"
                 "unsigned int ged_dvfs_get_custom_boost_gpu_freq(void)\n{\n")
 
-          # 4) deklarasi header
           ganti(DVFS_H,
                 "#define GED_DVFS_COMMIT_TYPE            int\n",
                 "#define GED_DVFS_COMMIT_TYPE            int\n\n"
                 "void ged_dvfs_set_gpu_perf(unsigned int enable);\n"
                 "unsigned int ged_dvfs_get_gpu_perf(void);\n")
 
-          # 5) /sys/kernel/gpu/gpu_governor jadi baca-tulis: Default <-> Performance
           ganti(SKI_C,
                 '#include "ged_ski.h"\n',
                 '#include "ged_ski.h"\n#include "ged_dvfs.h"\n')
@@ -280,15 +275,31 @@ jobs:
           scripts/config --file out/.config -e KSU_SUSFS
           scripts/config --file out/.config -e KALLSYMS -e KALLSYMS_ALL
 
-          # Aktifkan FPSGO_V3 (source lengkap + Kconfig + hook GED sudah ada di repo ini,
-          # platform folder yang kepakai: fbt/platform/mt6768/, sesuai CONFIG_MTK_PLATFORM="mt6768")
+          # FPSGO_V3 (source lengkap + Kconfig + hook GED sudah ada di repo ini;
+          # platform folder: fbt/platform/mt6768/)
           scripts/config --file out/.config -e MTK_FPSGO_V3
+
+          # Nonlinear freq control (tabel upower asli MTK mt6768, pengganti linear scaling)
+          scripts/config --file out/.config -e NONLINEAR_FREQ_CTL
+
+          # TCP BBR + FQ pacing
+          scripts/config --file out/.config -e TCP_CONG_BBR
+          scripts/config --file out/.config -e NET_SCH_FQ
+          scripts/config --file out/.config --set-str DEFAULT_TCP_CONG bbr
+
+          # Rename kernel: KyySync-perf+ (muncul di kernel.release / uname -r)
+          scripts/config --file out/.config -d LOCALVERSION_AUTO
+          scripts/config --file out/.config --set-str LOCALVERSION "-${{ env.KERNEL_NAME }}"
 
           make "${ARGS[@]}" olddefconfig
           grep -q '^CONFIG_KSU=y' out/.config
           grep -q '^CONFIG_KSU_SUSFS=y' out/.config
           grep -q '^CONFIG_KALLSYMS_ALL=y' out/.config
           grep -q '^CONFIG_MTK_FPSGO_V3=y' out/.config
+          grep -q '^CONFIG_NONLINEAR_FREQ_CTL=y' out/.config
+          grep -q '^CONFIG_TCP_CONG_BBR=y' out/.config
+          grep -q '^CONFIG_NET_SCH_FQ=y' out/.config
+          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"' out/.config
           if grep -E '^CONFIG_KSU_(TRACEPOINT|MANUAL)_HOOK=y' out/.config; then
             echo "Metode hook salah"; exit 1
           fi
@@ -300,6 +311,7 @@ jobs:
           # jadi -mcpu dipakai; A55 dan A75 sama-sama ARMv8.2 jadi -mcpu=cortex-a55 aman untuk keduanya
           make -j"$(nproc)" "${ARGS[@]}" KCFLAGS="-w -mcpu=cortex-a55" 2>&1 | tee build.log
           grep -q -- '-mcpu=cortex-a55' out/arch/arm64/kernel/.setup.o.cmd
+          grep -q -- "-${{ env.KERNEL_NAME }}" out/include/config/kernel.release
 
       - name: Tampilkan error
         if: failure()
@@ -315,9 +327,17 @@ jobs:
           rm -rf AnyKernel3/.git AnyKernel3/.github
           cp out/arch/arm64/boot/Image.gz AnyKernel3/
 
-          cat > AnyKernel3/anykernel.sh <<'EOS'
+          # Script auto-set ZRAM compression ke lz4 (jalan tiap boot via post-fs-data.d)
+          mkdir -p AnyKernel3/data_adb/post-fs-data.d
+          cat > AnyKernel3/data_adb/post-fs-data.d/zram_comp.sh <<'EOF'
+          #!/system/bin/sh
+          echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null
+          EOF
+          chmod 0755 AnyKernel3/data_adb/post-fs-data.d/zram_comp.sh
+
+          cat > AnyKernel3/anykernel.sh <<EOS
           properties() { '
-          kernel.string=${{ inputs.device_name }} Kernel
+          kernel.string=${{ env.KERNEL_NAME }} - ${{ inputs.device_name }}
           do.devicecheck=1
           do.modules=0
           do.cleanup=1
@@ -331,6 +351,11 @@ jobs:
           PATCH_VBMETA_FLAG=auto;
 
           . tools/ak3-core.sh;
+
+          ui_print "- Memasang script zram comp_algorithm=lz4";
+          mkdir -p /data/adb/post-fs-data.d;
+          cp -f \$AKHOME/data_adb/post-fs-data.d/zram_comp.sh /data/adb/post-fs-data.d/zram_comp.sh;
+          chmod 755 /data/adb/post-fs-data.d/zram_comp.sh;
 
           split_boot;
           flash_boot;
@@ -346,9 +371,12 @@ jobs:
           SUSFS=$(sed -n 's/^#define SUSFS_VERSION "\(.*\)"/\1/p' include/linux/susfs.h)
           KSU=$(grep -iE '(BakaSU|KernelSU).*version' build.log | head -3 || true)
           FPSGO=$(grep -q '^CONFIG_MTK_FPSGO_V3=y' out/.config && echo "aktif" || echo "tidak aktif")
+          NLFC=$(grep -q '^CONFIG_NONLINEAR_FREQ_CTL=y' out/.config && echo "aktif" || echo "tidak aktif")
+          BBR=$(grep -q '^CONFIG_TCP_CONG_BBR=y' out/.config && echo "aktif (default: bbr + fq)" || echo "tidak aktif")
           {
             echo "## Info hasil build"
-            echo "- Kernel: $KREL"
+            echo "- Nama kernel: ${{ env.KERNEL_NAME }}"
+            echo "- Kernel release: $KREL"
             echo "- SUSFS: ${SUSFS:-tidak terbaca}"
             echo "- BakaSU:"
             echo ''
@@ -362,6 +390,9 @@ jobs:
             echo ''
             echo "GPU: tulis Performance atau Default ke /sys/kernel/gpu/gpu_governor (kalau baris OK gpu_perf ada di atas)"
             echo "FPSGO_V3: $FPSGO"
+            echo "NONLINEAR_FREQ_CTL: $NLFC"
+            echo "TCP congestion control: $BBR"
+            echo "ZRAM compression: lz4 (auto-set tiap boot via post-fs-data.d)"
           } | tee info-build.txt >> "$GITHUB_STEP_SUMMARY"
           cat info-build.txt
 
