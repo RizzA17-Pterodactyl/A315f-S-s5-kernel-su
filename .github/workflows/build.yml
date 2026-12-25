@@ -26,7 +26,7 @@ env:
   ANDROID_MAJOR_VERSION: r
   KBUILD_BUILD_USER: builder
   KBUILD_BUILD_HOST: github-actions
-  KERNEL_NAME: "KyySync-perf+"
+  KERNEL_NAME: "KyySync-perf"
 
 jobs:
   build:
@@ -62,6 +62,8 @@ jobs:
           set -eo pipefail
           sed -i 's/\bp = ENOENT;/p = ERR_PTR(-ENOENT);/g' crypto/tcrypt_procfs.c
           sed -i 's/ += mtk-vcu\.o mtk_vcodec_mem\.o/ += mtk-vcu.o/' drivers/media/platform/mtk-vcu/Makefile
+          sed -i 's/default_compressor = "lzo-rle"/default_compressor = "lz4"/' drivers/block/zram/zram_drv.c
+          grep -q 'default_compressor = "lz4"' drivers/block/zram/zram_drv.c
 
       - name: Patch SuSFS v2 (kernel 4.14)
         run: |
